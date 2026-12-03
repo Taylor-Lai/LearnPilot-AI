@@ -54,3 +54,7 @@ ml/reports/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Browser regression output
+web/test-results/
+web/playwright-report/

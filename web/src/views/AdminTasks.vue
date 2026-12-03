@@ -6,8 +6,7 @@
       <main class="main-content">
         <section class="page-header card">
           <div class="header-left">
-            <button class="ui-back-link" @click="goHome">← 返回首页</button>
-            <div class="section-title">Producer 任务监控</div>
+            <h1 class="section-title">生成任务监控</h1>
             <div class="section-subtitle">查看全体用户的资源生成任务状态、产物与失败原因</div>
           </div>
         </section>
@@ -264,7 +263,6 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import AdminSidebar from '../components/admin/AdminSidebar.vue'
 import '../styles/admin-layout.css'
 import {
@@ -274,7 +272,6 @@ import {
 } from '../api/admin'
 import { formatDate, producerStatusText } from '../utils/dashboard'
 
-const router = useRouter()
 
 const overview = reactive({
   producerTaskCount: 0,
@@ -309,9 +306,6 @@ const activeTaskCount = computed(() => (
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / queryForm.pageSize)))
 
-const goHome = () => {
-  router.push('/')
-}
 
 const formatSummary = (value) => {
   if (!statsLoaded.value) return '—'
@@ -444,7 +438,7 @@ onMounted(() => {
 .toolbar-card,
 .table-card {
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 18px;
   padding: 28px;
   box-shadow: var(--shadow-md);
@@ -480,14 +474,14 @@ onMounted(() => {
   font-size: 22px;
   line-height: 1.35;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .section-subtitle,
 .toolbar-title {
   margin-top: 8px;
   font-size: 14px;
-  color: #4b5563;
+  color: var(--text-secondary);
   line-height: 1.7;
 }
 
@@ -503,7 +497,7 @@ onMounted(() => {
 
 .stat-label {
   font-size: 14px;
-  color: #4b5563;
+  color: var(--text-secondary);
   font-weight: 700;
   margin-bottom: 12px;
 }
@@ -511,7 +505,7 @@ onMounted(() => {
 .stat-value {
   font-size: 32px;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .toolbar-right {
@@ -524,7 +518,7 @@ onMounted(() => {
 .search-box {
   display: flex;
   align-items: center;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
   overflow: hidden;
   background: #ffffff;
@@ -543,7 +537,7 @@ onMounted(() => {
   height: 44px;
   padding: 0 18px;
   border: none;
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
   font-size: 14px;
   font-weight: 700;
@@ -559,11 +553,11 @@ onMounted(() => {
   height: 44px;
   padding: 0 14px;
   border-radius: 12px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   background: #ffffff;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--text-primary);
   cursor: pointer;
 }
 
@@ -605,7 +599,7 @@ onMounted(() => {
 
 .table-tip {
   font-size: 14px;
-  color: #4b5563;
+  color: var(--text-secondary);
   font-weight: 600;
 }
 
@@ -633,11 +627,11 @@ onMounted(() => {
 .task-table th,
 .task-table td {
   padding: 14px 12px;
-  border-bottom: 1px solid #f3f4f6;
+  border-bottom: 1px solid var(--bg-muted);
   text-align: left;
   vertical-align: middle;
   font-size: 14px;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .task-table thead th {
@@ -695,16 +689,16 @@ onMounted(() => {
   min-height: 28px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
 
 .status-badge.completed {
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
-  border-color: #111827;
+  border-color: var(--text-primary);
 }
 
 .status-badge.failed {
@@ -714,8 +708,8 @@ onMounted(() => {
 }
 
 .status-badge.running {
-  background: #f3f4f6;
-  color: #111827;
+  background: var(--bg-muted);
+  color: var(--text-primary);
 }
 
 .status-badge.pending,
@@ -744,14 +738,14 @@ onMounted(() => {
 
 .progress-bar {
   height: 6px;
-  background: #f3f4f6;
+  background: var(--bg-muted);
   border-radius: 999px;
   overflow: hidden;
 }
 
 .progress-fill {
   height: 100%;
-  background: #111827;
+  background: var(--text-primary);
   border-radius: 999px;
 }
 
@@ -777,7 +771,7 @@ onMounted(() => {
 
 .page-text {
   font-size: 14px;
-  color: #4b5563;
+  color: var(--text-secondary);
   font-weight: 600;
 }
 
@@ -829,7 +823,7 @@ onMounted(() => {
   overflow: auto;
   background: #ffffff;
   border-radius: 18px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   padding: 28px;
 }
 
@@ -844,7 +838,7 @@ onMounted(() => {
 .dialog-title {
   font-size: 22px;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .dialog-subtitle {
@@ -856,7 +850,7 @@ onMounted(() => {
 .close-btn {
   width: 36px;
   height: 36px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 10px;
   background: #ffffff;
   font-size: 22px;
@@ -882,7 +876,7 @@ onMounted(() => {
 .detail-section-title {
   font-size: 16px;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
   margin-bottom: 12px;
 }
 
@@ -897,7 +891,7 @@ onMounted(() => {
   flex-direction: column;
   gap: 6px;
   padding: 12px;
-  border: 1px solid #f3f4f6;
+  border: 1px solid var(--bg-muted);
   border-radius: 12px;
   background: #fafafa;
 }
@@ -914,7 +908,7 @@ onMounted(() => {
 
 .detail-value {
   font-size: 14px;
-  color: #111827;
+  color: var(--text-primary);
   word-break: break-word;
 }
 
@@ -940,7 +934,7 @@ onMounted(() => {
 
 .artifact-item {
   padding: 14px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
   background: #ffffff;
 }
@@ -956,7 +950,7 @@ onMounted(() => {
   display: inline-flex;
   padding: 4px 8px;
   border-radius: 999px;
-  background: #f3f4f6;
+  background: var(--bg-muted);
   font-size: 12px;
   font-weight: 700;
 }
@@ -964,14 +958,14 @@ onMounted(() => {
 .artifact-title {
   font-size: 14px;
   font-weight: 700;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .artifact-preview {
   margin: 10px 0 0;
   font-size: 13px;
   line-height: 1.7;
-  color: #4b5563;
+  color: var(--text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -979,7 +973,7 @@ onMounted(() => {
 .artifact-link {
   display: inline-block;
   margin-top: 8px;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 13px;
   word-break: break-all;
 }

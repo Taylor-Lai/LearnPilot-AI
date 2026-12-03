@@ -1,18 +1,31 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import case, func
+from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from backend.app.api.path import PathGenerateRequest, generate_path
-from backend.app.api.profile import latest_profile, profile_payload, upsert_profile
+from backend.app.api.profile import latest_profile, profile_payload, require_own_account, upsert_profile
 from backend.app.api.profile_builder import _build_profile, _extract_weak_points
 from backend.app.core.database import get_db
-from backend.app.core.security import optional_user
-from backend.app.models import MLProfileAnswer, User
+from backend.app.core.security import get_current_user, optional_user
+from backend.app.models import (
+    EvaluationResult,
+    KnowledgePoint,
+    LearningPath,
+    LearningPathNode,
+    MLProfileAnswer,
+    Question,
+    StudentAnswer,
+    User,
+)
+from backend.app.services.platform_settings import require_features
 
 router = APIRouter(prefix="/api/ml", tags=["ml"])
 
@@ -98,7 +111,7 @@ class AnswerItem(BaseModel):
 
 class MLProfileAnswerRequest(BaseModel):
     session_id: str | None = Field(default=None, max_length=64)
-    userId: str | int | None = None
+    userId: int | None = None
     question_id: str = Field(min_length=1, max_length=128)
     question: str = ""
     answer: str = ""
@@ -108,7 +121,7 @@ class MLProfileAnswerRequest(BaseModel):
 
 
 class MLProfileGenerateRequest(BaseModel):
-    userId: str | int | None = None
+    userId: int | None = None
     session_id: str | None = Field(default=None, max_length=64)
     answers: list[AnswerItem] = Field(default_factory=list)
 
@@ -116,39 +129,38 @@ class MLProfileGenerateRequest(BaseModel):
 
 
 class MLLearningPathRequest(BaseModel):
-    userId: str | int | None = None
+    course_id: int | None = Field(default=None, gt=0)
+    userId: int | None = None
     profile: dict = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="allow")
 
 
-def _resolved_user_id(
-    current_user: User | None,
-    requested_user_id: str | int | None,
-) -> int:
-    if current_user is not None:
-        return current_user.id
-    return int(requested_user_id or 1)
-
-
-def _save_answers(
-    db: Session,
-    session_id: str,
-    user_id: int | None,
-    answers: list[AnswerItem],
-) -> None:
+def _save_answers(db: Session, session_id: str, user_id: int, answers: list[AnswerItem]) -> None:
+    dialect = db.get_bind().dialect.name
     for item in answers:
-        if not item.answer.strip():
+        question_id = item.question_id.strip()
+        if not question_id or not item.answer.strip():
             continue
-        db.add(
-            MLProfileAnswer(
-                user_id=user_id,
-                session_id=session_id,
-                question_id=item.question_id or "unknown",
-                question=item.question,
-                answer=item.answer.strip(),
-            )
+        values = dict(
+            user_id=user_id,
+            session_id=session_id,
+            question_id=question_id,
+            question=item.question,
+            answer=item.answer.strip(),
         )
+        # Native upsert serializes answers to the same question, including concurrent retries.
+        if dialect == "mysql":
+            stmt = mysql.insert(MLProfileAnswer).values(**values)
+            stmt = stmt.on_duplicate_key_update(question=stmt.inserted.question, answer=stmt.inserted.answer)
+        else:
+            insert = postgresql.insert if dialect == "postgresql" else sqlite.insert
+            stmt = insert(MLProfileAnswer).values(**values)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["user_id", "session_id", "question_id"],
+                set_={"question": stmt.excluded.question, "answer": stmt.excluded.answer},
+            )
+        db.execute(stmt)
 
 
 def _answers_for_builder(answers: list[AnswerItem]) -> list[str]:
@@ -158,16 +170,6 @@ def _answers_for_builder(answers: list[AnswerItem]) -> list[str]:
         if index is not None and item.answer.strip():
             ordered[index] = item.answer.strip()
     return ordered
-
-
-def _answers_by_id(answers: list[AnswerItem]) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for item in answers:
-        question_id = (item.question_id or "").strip().lower()
-        answer = item.answer.strip()
-        if question_id and answer:
-            result[question_id] = answer
-    return result
 
 
 def _split_weak_points(answer: str) -> list[str]:
@@ -224,104 +226,66 @@ def _preference_items(answer: str) -> list[str]:
     return _split_weak_points(answer)
 
 
-def _knowledge_dashboard(foundation: str) -> list[dict]:
-    python_score = 80 if "Python" in foundation or "python" in foundation or "了解" in foundation else 55
-    ml_score = 55 if "机器学习" in foundation or "学过" in foundation else 45
-    dl_score = 35 if "深度学习" in foundation and any(key in foundation for key in ("弱", "薄弱")) else 45
-    return [
-        {"name": "Python", "value": python_score},
-        {"name": "机器学习", "value": ml_score},
-        {"name": "深度学习", "value": dl_score},
-    ]
+def _dashboard(db: Session, user_id: int | None, profile: dict) -> dict:
+    knowledge, engagement = [], []
+    progress = None
+    feedback = ""
+    if user_id is not None:
+        correct_count = func.sum(case((StudentAnswer.correct.is_(True), 1), else_=0))
+        scores = (
+            db.query(KnowledgePoint.id, KnowledgePoint.name, func.count(StudentAnswer.id), correct_count)
+            .select_from(StudentAnswer)
+            .join(Question, Question.id == StudentAnswer.question_id)
+            .join(KnowledgePoint, KnowledgePoint.id == Question.knowledge_point_id)
+            .filter(StudentAnswer.user_id == user_id, StudentAnswer.correct.is_not(None))
+            .group_by(KnowledgePoint.id, KnowledgePoint.name)
+            .order_by(KnowledgePoint.id)
+        )
+        knowledge = [
+            {"name": name, "value": round(100 * correct / total), "attempts": total}
+            for _, name, total, correct in scores
+        ]
+        path = (
+            db.query(LearningPath)
+            .filter(LearningPath.user_id == user_id, LearningPath.status != "deleted")
+            .order_by(LearningPath.id.desc())
+            .first()
+        )
+        if path:
+            nodes = db.query(LearningPathNode.status).filter(LearningPathNode.path_id == path.id).all()
+            if nodes:
+                progress = round(100 * sum(node.status == "completed" for node in nodes) / len(nodes))
+        since = datetime.now(UTC).date() - timedelta(days=6)
+        day = func.date(StudentAnswer.created_at)
+        activity = (
+            db.query(day, func.count(StudentAnswer.id))
+            .filter(
+                StudentAnswer.user_id == user_id,
+                StudentAnswer.created_at >= since,
+            )
+            .group_by(day)
+            .order_by(day)
+        )
+        engagement = [{"day": str(date), "value": count} for date, count in activity]
+        evaluation = (
+            db.query(EvaluationResult)
+            .filter(EvaluationResult.user_id == user_id)
+            .order_by(EvaluationResult.id.desc())
+            .first()
+        )
+        if evaluation:
+            feedback = evaluation.feedback
 
-
-def _weak_point_risks(points: list[str]) -> list[dict]:
-    default_risks = [75, 80, 65, 60, 55]
-    return [
-        {"name": point, "risk": default_risks[index] if index < len(default_risks) else 60}
-        for index, point in enumerate(points)
-    ]
-
-
-def _engagement_dashboard(answer: str) -> list[dict]:
-    values = [65, 70, 60, 75, 68, 55, 50]
-    if re.search(r"(\d+(?:\.\d+)?)\s*小时", answer):
-        values = [70, 72, 68, 74, 70, 56, 52]
-    if "分心" in answer:
-        values = [max(value - 5, 0) for value in values]
-    if "周末" in answer and any(word in answer for word in ("少", "少一点", "较少")):
-        values[-2:] = [55, 50]
-    return [
-        {"day": day, "value": value}
-        for day, value in zip(("周一", "周二", "周三", "周四", "周五", "周六", "周日"), values, strict=False)
-    ]
-
-
-def _forgetting_risk(answer: str) -> list[dict]:
-    values = {"算法": 50, "CNN": 70, "反向传播": 75, "模型训练流程": 65}
-    return [{"name": item, "value": values.get(item, 60)} for item in _split_weak_points(answer)]
-
-
-def _feedback_dashboard(answer: str) -> dict:
-    tags = ["积极", "努力"]
-    if "案例" in answer and "案例学习" not in tags:
-        tags.append("案例学习")
-    if "基础" in answer and "基础优先" not in tags:
-        tags.append("基础优先")
     return {
-        "analysis": answer or "学习目标清晰，建议保持稳定投入，并结合案例和练习逐步巩固。",
-        "tags": tags,
-    }
-
-
-def _dashboard_from_answers(profile: dict, answers: list[AnswerItem]) -> dict:
-    answer_map = _answers_by_id(answers)
-    foundation = answer_map.get("foundation") or answer_map.get("knowledge_level", "")
-    weak_points = list(profile.get("weak_points") or [])
-    preference_text = profile.get("preference") or answer_map.get("preference", "")
-    preferences = _preference_items(preference_text)
-    forgetting = answer_map.get("forgetting", "")
-    forgetting_risk = (
-        _forgetting_risk(forgetting)
-        if forgetting
-        else [{"name": item["name"], "value": item["risk"]} for item in _weak_point_risks(weak_points[:2])]
-    )
-    feedback = _feedback_dashboard(answer_map.get("feedback", ""))
-    cognition_main = profile.get("cognitive_style") or ("综合型" if len(preferences) >= 2 else "循序渐进型")
-    if cognition_main == "循序渐进型" and len(preferences) >= 2 and not answer_map.get("style"):
-        cognition_main = "综合型"
-
-    knowledge = _knowledge_dashboard(foundation)
-    mastery = profile.get("mastery") or {}
-    for item in knowledge:
-        if item["name"] in mastery:
-            item["value"] = round(float(mastery[item["name"]]) * 100)
-
-    weak_text = "、".join(weak_points) or "核心知识点"
-    goal_text = str(profile.get("goal") or "提升学习效果").rstrip("。.!！")
-    return {
-        "goal": {
-            "progress": 70,
-            "analysis": "当前目标明确，适合按照知识点分阶段推进。",
-        },
+        "goal": {"analysis": profile.get("goal") or "", "progress": progress},
         "knowledge": knowledge,
-        "weakPoints": _weak_point_risks(weak_points),
-        "preferences": preferences,
-        "cognition": {
-            "main": cognition_main,
-            "parts": [
-                {"name": "逻辑", "value": 60},
-                {"name": "实践", "value": 70},
-                {"name": "记忆", "value": 50},
-            ],
-        },
-        "engagement": _engagement_dashboard(answer_map.get("engagement", "")),
-        "forgettingRisk": forgetting_risk,
-        "feedback": feedback,
-        "summary": (
-            f"该学生专业方向为{profile.get('major') or '当前课程'}，目标是{goal_text}。"
-            f"建议围绕{weak_text}生成讲义、练习题和代码案例。"
-        ),
+        "weakPoints": [{"name": name} for name in profile.get("weak_points") or []],
+        "preferences": _preference_items(profile.get("preference") or ""),
+        "cognition": {"main": profile.get("cognitive_style") or "", "parts": []},
+        "engagement": engagement,
+        "forgettingRisk": [],
+        "feedback": {"analysis": feedback, "tags": []},
+        "summary": profile.get("goal") or "",
     }
 
 
@@ -351,12 +315,8 @@ def _profile_from_answers(answers: list[AnswerItem]) -> dict:
             profile["knowledge_level"] = _knowledge_level_from_foundation(answer)
 
     profile["weak_points"] = list(profile.get("weak_points") or [])
-    profile["preference"] = profile.get("preference") or "混合资源"
-    if not profile.get("cognitive_style") and len(_preference_items(profile["preference"])) >= 2:
-        profile["cognitive_style"] = "综合型"
-    profile["cognitive_style"] = profile.get("cognitive_style") or "循序渐进型"
-    profile["knowledge_level"] = profile.get("knowledge_level") or "unknown"
-    profile["learning_stage"] = _learning_stage_from_level(profile["knowledge_level"])
+    if profile.get("knowledge_level"):
+        profile["learning_stage"] = _learning_stage_from_level(profile["knowledge_level"])
     return profile
 
 
@@ -366,18 +326,14 @@ def get_current_ml_profile(
     db: Session = Depends(get_db),
     current_user: User | None = Depends(optional_user),
 ) -> dict:
-    user_id = _resolved_user_id(current_user, userId)
-    profile = profile_payload(latest_profile(db, user_id))
-    dashboard_answers = [
-        AnswerItem(question_id="knowledge_level", answer=profile.get("knowledge_level") or ""),
-        AnswerItem(question_id="preference", answer=profile.get("preference") or ""),
-        AnswerItem(question_id="cognitive_style", answer=profile.get("cognitive_style") or ""),
-    ]
-    return {
-        "userId": str(user_id),
-        "profile": profile,
-        "dashboard": _dashboard_from_answers(profile, dashboard_answers),
-    }
+    user_id = require_own_account(current_user, userId) if current_user else None
+    profile = profile_payload(latest_profile(db, user_id) if user_id is not None else None)
+    dashboard = _dashboard(db, user_id, profile)
+    # Earlier questionnaires wrote estimated percentages into these fields. Only report measured values here.
+    profile["mastery"] = {item["name"]: item["value"] / 100 for item in dashboard["knowledge"]}
+    profile["engagement_score"] = None
+    profile["forgetting_risk"] = None
+    return {"userId": str(user_id) if user_id is not None else None, "profile": profile, "dashboard": dashboard}
 
 
 @router.get("/profile/questions")
@@ -385,22 +341,22 @@ def get_ml_profile_questions() -> dict:
     return {"questions": QUESTIONS}
 
 
-@router.post("/profile/answer")
+@router.post("/profile/answer", dependencies=[Depends(require_features("profileBuilderEnabled"))])
 def save_ml_profile_answer(
     payload: MLProfileAnswerRequest,
     db: Session = Depends(get_db),
     current_user: User | None = Depends(optional_user),
 ) -> dict:
     session_id = payload.session_id or uuid4().hex
-    user_id = _resolved_user_id(current_user, payload.userId)
+    user_id = require_own_account(current_user, payload.userId) if current_user else None
     main_answer = AnswerItem(
         question_id=payload.question_id,
         question=payload.question,
         answer=payload.answer,
     )
-    items = [main_answer, *payload.answers]
-    _save_answers(db, session_id, user_id, items)
-    db.commit()
+    if user_id is not None:
+        _save_answers(db, session_id, user_id, [*payload.answers, main_answer])
+        db.commit()
     return {
         "success": True,
         "session_id": session_id,
@@ -409,61 +365,52 @@ def save_ml_profile_answer(
     }
 
 
-@router.post("/profile/generate")
+@router.post("/profile/generate", dependencies=[Depends(require_features("profileBuilderEnabled"))])
 def generate_ml_profile(
     payload: MLProfileGenerateRequest,
     db: Session = Depends(get_db),
     current_user: User | None = Depends(optional_user),
 ) -> dict:
-    user_id = _resolved_user_id(current_user, payload.userId)
+    user_id = require_own_account(current_user, payload.userId) if current_user else None
     session_id = payload.session_id or uuid4().hex
-    profile = _profile_from_answers(payload.answers)
-    profile["preference"] = profile["preference"] or "混合资源"
-    profile["cognitive_style"] = profile["cognitive_style"] or "循序渐进型"
-    dashboard = _dashboard_from_answers(profile, payload.answers)
-    profile["mastery"] = {item["name"]: item["value"] / 100 for item in dashboard["knowledge"]}
-    engagement_values = [item["value"] for item in dashboard["engagement"]]
-    profile["engagement_score"] = round(sum(engagement_values) / len(engagement_values) / 100, 4)
-    risk_values = [item["value"] for item in dashboard["forgettingRisk"]]
-    profile["forgetting_risk"] = round(max(risk_values, default=0) / 100, 4)
-    try:
-        _save_answers(db, session_id, user_id, payload.answers)
-        db_profile = upsert_profile(db, user_id, profile)
+    answers = payload.answers
+    if user_id is not None:
+        _save_answers(db, session_id, user_id, answers)
+        rows = (
+            db.query(MLProfileAnswer)
+            .filter_by(user_id=user_id, session_id=session_id)
+            .order_by(MLProfileAnswer.id)
+            .all()
+        )
+        answers = [AnswerItem(question_id=row.question_id, answer=row.answer) for row in rows]
+    if not any(item.answer.strip() for item in answers):
+        raise HTTPException(status_code=422, detail="Please answer a profile question first")
+    profile = _profile_from_answers(answers)
+    if user_id is not None:
+        db.query(User).filter_by(id=user_id).with_for_update().one()
+        upsert_profile(db, user_id, profile)
         db.commit()
-        db.refresh(db_profile)
-    except Exception:
-        db.rollback()
-        raise
     return {
         "success": True,
-        "userId": str(user_id),
-        "profile": {
-            key: profile[key]
-            for key in (
-                "major",
-                "grade",
-                "course",
-                "goal",
-                "weak_points",
-                "preference",
-                "cognitive_style",
-                "knowledge_level",
-            )
-        },
-        "dashboard": dashboard,
+        "saved": user_id is not None,
+        "session_id": session_id,
+        "userId": str(user_id) if user_id is not None else None,
+        "profile": profile,
+        "dashboard": _dashboard(db, user_id, profile),
     }
 
 
-@router.post("/learning-path/generate")
+@router.post("/learning-path/generate", dependencies=[Depends(require_features("learningPathEnabled"))])
 def generate_ml_learning_path(
     payload: MLLearningPathRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(optional_user),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    user_id = _resolved_user_id(current_user, payload.userId)
+    user_id = require_own_account(current_user, payload.userId)
     result = generate_path(
-        PathGenerateRequest(userId=user_id, profile=payload.profile),
+        PathGenerateRequest(userId=user_id, course_id=payload.course_id, profile=payload.profile),
         db,
+        current_user,
     )
     result["pathId"] = str(result["pathId"])
     result["path_id"] = str(result["path_id"])

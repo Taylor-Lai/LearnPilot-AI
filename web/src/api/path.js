@@ -2,14 +2,6 @@ import request from './request'
 import { getStoredUserId } from '../utils/user'
 import { buildLearningPathProfilePayload } from '../utils/profile'
 
-const FALLBACK_USER_ID = 9
-
-function resolvePathUserId(params = {}) {
-  const raw = params.userId ?? params.user_id ?? getStoredUserId() ?? FALLBACK_USER_ID
-  const numericId = Number(raw)
-  return Number.isFinite(numericId) && numericId > 0 ? numericId : FALLBACK_USER_ID
-}
-
 export function getCurrentProfile() {
   const params = {}
   const userId = getStoredUserId()
@@ -24,9 +16,10 @@ export function getCurrentProfile() {
   })
 }
 
-export function generateLearningPath(learningGoal, profileData = {}) {
+export function generateLearningPath(learningGoal, profileData = {}, courseId) {
   const payload = {
     profile: buildLearningPathProfilePayload(profileData, learningGoal),
+    course_id: courseId,
   }
 
   const userId = getStoredUserId()
@@ -65,18 +58,7 @@ export function getLearningPathDetail(params) {
 }
 
 export function getUserPathList(params = {}) {
-  const userId = resolvePathUserId(params)
-  const rest = { ...params }
-  delete rest.user_id
-
-  return request({
-    url: '/path/list',
-    method: 'GET',
-    params: {
-      ...rest,
-      userId,
-    },
-  })
+  return request({ url: '/path/list', method: 'GET', params })
 }
 
 export function deleteLearningPath(params = {}) {
@@ -91,6 +73,10 @@ export function deleteLearningPath(params = {}) {
     url: `/path/delete?pathId=${encodeURIComponent(String(pathId))}`,
     method: 'DELETE',
   })
+}
+
+export function editLearningPath(id, data) {
+  return request({ url: `/path/${id}`, method: 'PATCH', data })
 }
 
 export function updatePathProgress(data) {

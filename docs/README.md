@@ -32,3 +32,5 @@
 - `backend/data/course_materials/**/README.md` 是固定版本的第三方课程正文，不属于工程文档。它们保留上游目录结构、许可证和文件哈希，不应移动或改名。
 
 新增说明前先判断内容归属，避免在根 README、模块 README 和设计文档中重复维护同一段配置或命令。
+
+新版学习工作台的设计取舍见[同类产品调研记录](product-research.md)。

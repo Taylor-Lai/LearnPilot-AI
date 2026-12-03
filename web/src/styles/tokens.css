@@ -1,47 +1,36 @@
 :root {
   color-scheme: light;
-
-  /* Surfaces */
-  --bg-page: #f5f7fb;
-  --bg-card: #ffffff;
-  --bg-muted: #f0f3f9;
-  --bg-elevated: rgba(255, 255, 255, 0.92);
-
-  /* Typography */
-  --text-primary: #182033;
-  --text-secondary: #667085;
-  --text-muted: #98a2b3;
-  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
-  --font-display: "Inter", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
-
-  /* Brand and semantic colors */
-  --accent-primary: #635bff;
-  --accent-hover: #5148e5;
-  --accent-soft: #eeecff;
-  --accent-blue: #2f80ed;
-  --success: #12a36d;
-  --warning: #e58a17;
-  --danger: #dc4c64;
-
-  /* Borders */
-  --border-default: #e3e8f0;
-  --border-strong: #cdd5df;
-
-  /* Actions */
-  --btn-primary-bg: #635bff;
-  --btn-primary-hover: #5148e5;
-
-  /* Radius */
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 18px;
-  --radius-xl: 24px;
-  --radius-input: 10px;
-
-  /* Shadow */
-  --shadow-sm: 0 2px 8px rgba(31, 42, 68, 0.06);
-  --shadow-md: 0 12px 32px rgba(31, 42, 68, 0.08);
-  --shadow-lg: 0 24px 64px rgba(31, 42, 68, 0.12);
+  --bg-page: #f6f7f3;
+  --bg-card: #fff;
+  --bg-muted: #edf2ed;
+  --bg-elevated: #fcfdf9;
+  --text-primary: #172c29;
+  --text-secondary: #50645f;
+  --text-muted: #63766e;
+  --font-sans: 'DM Sans', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --font-display: 'DM Sans', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-editorial: 'STIX Two Text', Georgia, 'Noto Serif CJK SC', 'Songti SC', 'SimSun', serif;
+  --font-mono: 'IBM Plex Mono', Consolas, monospace;
+  --accent-primary: #146557;
+  --accent-hover: #0c4c42;
+  --accent-soft: #e3f1e8;
+  --accent-blue: #246e75;
+  --gold: #e8bd67;
+  --forest: #113f38;
+  --success: #21704f;
+  --warning: #976117;
+  --danger: #a53634;
+  --border-default: #dce3db;
+  --border-strong: #b7c6be;
+  --btn-primary-bg: var(--accent-primary);
+  --btn-primary-hover: var(--accent-hover);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 15px;
+  --radius-xl: 21px;
+  --radius-input: 8px;
+  --shadow-sm: 0 2px 6px rgb(25 63 47 / 4%);
+  --shadow-md: 0 5px 18px rgb(25 63 47 / 6%);
+  --shadow-lg: 0 18px 50px rgb(25 63 47 / 13%);
   --shadow-card: var(--shadow-md);
 }

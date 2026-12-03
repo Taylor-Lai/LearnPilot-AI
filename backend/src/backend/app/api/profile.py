@@ -7,13 +7,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
+from backend.app.core.security import get_current_user
 from backend.app.models import StudentProfile, User
 
 router = APIRouter(prefix="/profile", tags=["profile"])
 
 
 class ProfileUpdateRequest(BaseModel):
-    userId: str | int
+    userId: int | None = None
     profile: dict = Field(default_factory=dict)
 
 
@@ -27,8 +28,8 @@ PROFILE_DEFAULTS = {
     "cognitive_style": "",
     "knowledge_level": "",
     "mastery": {},
-    "engagement_score": 0.0,
-    "forgetting_risk": 0.0,
+    "engagement_score": None,
+    "forgetting_risk": None,
     "learning_stage": "",
 }
 
@@ -46,8 +47,8 @@ def profile_payload(profile: StudentProfile | None) -> dict:
         "cognitive_style": profile.cognitive_style or "",
         "knowledge_level": profile.knowledge_level or "",
         "mastery": profile.mastery or {},
-        "engagement_score": profile.engagement_score if profile.engagement_score is not None else 0.0,
-        "forgetting_risk": profile.forgetting_risk if profile.forgetting_risk is not None else 0.0,
+        "engagement_score": profile.engagement_score,
+        "forgetting_risk": profile.forgetting_risk,
         "learning_stage": profile.learning_stage or "",
     }
 
@@ -88,21 +89,42 @@ def upsert_profile(db: Session, user_id: int, values: dict) -> StudentProfile:
     return profile
 
 
+def require_own_account(user: User, requested_id: int | None) -> int:
+    if requested_id is not None and user.id != requested_id:
+        raise HTTPException(status_code=403, detail="Account access denied")
+    return user.id
+
+
+# These values come from the learner. Assessment and activity fields are server-owned.
+PROFILE_INPUT_FIELDS = {
+    "major",
+    "grade",
+    "course",
+    "goal",
+    "weak_points",
+    "preference",
+    "cognitive_style",
+    "knowledge_level",
+}
+
+
 @router.get("/get")
 def get_profile(
-    userId: int = Query(gt=0),
+    userId: int | None = Query(None, gt=0),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    if db.get(User, userId) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    return {"userId": str(userId), "profile": profile_payload(latest_profile(db, userId))}
+    user_id = require_own_account(current_user, userId)
+    return {"userId": str(user_id), "profile": profile_payload(latest_profile(db, user_id))}
 
 
 @router.post("/update")
-def update_profile(payload: ProfileUpdateRequest, db: Session = Depends(get_db)) -> dict:
-    user_id = int(payload.userId)
+def update_profile(
+    payload: ProfileUpdateRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
+) -> dict:
+    user_id = require_own_account(current_user, payload.userId)
     try:
-        profile = upsert_profile(db, user_id, payload.profile)
+        profile = upsert_profile(db, user_id, {k: v for k, v in payload.profile.items() if k in PROFILE_INPUT_FIELDS})
         db.commit()
         db.refresh(profile)
         return {"success": True, "profile": profile_payload(profile)}

@@ -5,13 +5,11 @@
 
       <!-- 右侧内容区 -->
       <main class="main-content">
+        <p v-if="notice" class="admin-notice" role="status">{{ notice }}</p>
         <!-- 工具栏 -->
         <section class="toolbar-card">
           <div class="toolbar-left">
-            <button class="ui-back-link" @click="goHome">
-              ← 返回首页
-            </button>
-            <div class="section-title">问题反馈管理</div>
+            <h1 class="section-title">问题反馈管理</h1>
             <div class="toolbar-subtitle">
               面向个性化资源生成、学习路径规划与多智能体协同过程的问题反馈管理
             </div>
@@ -23,6 +21,7 @@
                 v-model.trim="queryForm.keyword"
                 class="search-input"
                 type="text"
+                aria-label="搜索反馈"
                 placeholder="搜索反馈标题、描述、资源或联系方式..."
                 @keyup.enter="handleSearch"
               />
@@ -31,23 +30,17 @@
 
             <select
               v-model="queryForm.type"
+              aria-label="反馈类型"
               class="status-select"
               @change="handleSearch"
             >
               <option value="">全部类型</option>
-              <option value="资源生成质量问题">资源生成质量问题</option>
-              <option value="学习路径规划问题">学习路径规划问题</option>
-              <option value="多智能体协同异常">多智能体协同异常</option>
-              <option value="学习画像问题">学习画像问题</option>
-              <option value="大模型回答偏差">大模型回答偏差</option>
-              <option value="页面显示问题">页面显示问题</option>
-              <option value="账号登录问题">账号登录问题</option>
-              <option value="功能建议">功能建议</option>
-              <option value="其他">其他</option>
+              <option v-for="type in adminFeedbackTypes" :key="type">{{ type }}</option>
             </select>
 
             <select
               v-model="queryForm.status"
+              aria-label="反馈状态"
               class="status-select"
               @change="handleSearch"
             >
@@ -234,16 +227,14 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { deleteAdminFeedback, getAdminFeedback, resolveAdminFeedback } from '../api/admin'
 import AdminSidebar from '../components/admin/AdminSidebar.vue'
+import { adminFeedbackTypes } from '../utils/feedbackTypes'
 import '../styles/admin-layout.css'
 
-const router = useRouter()
 
-const goHome = () => {
-  router.push('/')
-}
+
+const notice = ref('')
 
 const loading = ref(false)
 const detailVisible = ref(false)
@@ -289,7 +280,7 @@ const loadFeedback = async () => {
       : []
     total.value = Number(response.total) || 0
   } catch (error) {
-    alert(`反馈加载失败：${error.message}`)
+    notice.value = `反馈加载失败：${error.message}`
   } finally {
     loading.value = false
   }
@@ -339,9 +330,9 @@ const handleResolve = async (id) => {
     const updated = await resolveAdminFeedback(id)
     if (currentFeedback.value?.id === id) currentFeedback.value = { ...updated }
     await loadFeedback()
-    alert('已标记为已解决')
+    notice.value = '已标记为已解决'
   } catch (error) {
-    alert(`操作失败：${error.message}`)
+    notice.value = `操作失败：${error.message}`
   }
 }
 
@@ -354,9 +345,9 @@ const handleDelete = async (id) => {
     if (currentFeedback.value?.id === id) closeDetail()
     if (feedbackList.value.length === 1 && queryForm.pageNum > 1) queryForm.pageNum -= 1
     await loadFeedback()
-    alert('删除成功')
+    notice.value = '删除成功'
   } catch (error) {
-    alert(`删除失败：${error.message}`)
+    notice.value = `删除失败：${error.message}`
   }
 }
 
@@ -376,7 +367,7 @@ onMounted(loadFeedback)
   position: relative;
   overflow: hidden;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 18px;
   padding: 34px;
   box-shadow: var(--shadow-md);
@@ -399,7 +390,7 @@ onMounted(loadFeedback)
   font-size: 25px;
   line-height: 1.35;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .toolbar-subtitle {
@@ -407,7 +398,7 @@ onMounted(loadFeedback)
   max-width: 560px;
   font-size: 15px;
   line-height: 1.8;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .toolbar-right {
@@ -422,7 +413,7 @@ onMounted(loadFeedback)
   align-items: center;
   overflow: hidden;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 14px;
 }
 
@@ -433,7 +424,7 @@ onMounted(loadFeedback)
   outline: none;
   padding: 0 16px;
   background: transparent;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 14px;
   box-sizing: border-box;
 }
@@ -446,7 +437,7 @@ onMounted(loadFeedback)
   height: 48px;
   padding: 0 22px;
   border: none;
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
   cursor: pointer;
   font-size: 14px;
@@ -473,10 +464,10 @@ onMounted(loadFeedback)
   height: 48px;
   min-width: 150px;
   padding: 0 14px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 14px;
   background: #ffffff;
-  color: #111827;
+  color: var(--text-primary);
   cursor: pointer;
   font-size: 14px;
   font-weight: 600;
@@ -485,9 +476,9 @@ onMounted(loadFeedback)
 .reset-btn,
 .page-btn,
 .secondary-btn {
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   background: #ffffff;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .reset-btn {
@@ -517,7 +508,7 @@ onMounted(loadFeedback)
 }
 
 .table-tip {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 14px;
   font-weight: 600;
 }
@@ -535,7 +526,7 @@ onMounted(loadFeedback)
   overflow: hidden;
   table-layout: fixed;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 18px;
 }
 
@@ -543,19 +534,19 @@ onMounted(loadFeedback)
   padding: 16px 18px;
   text-align: left;
   background: #f9fafb;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 14px;
   font-weight: 800;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--border-default);
   white-space: nowrap;
 }
 
 .feedback-table tbody td {
   padding: 17px 18px;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 14px;
   line-height: 1.7;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--border-default);
   vertical-align: middle;
   word-break: break-word;
 }
@@ -596,7 +587,7 @@ onMounted(loadFeedback)
 
 .title-cell {
   overflow: hidden;
-  color: #111827;
+  color: var(--text-primary);
   font-weight: 700;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -613,12 +604,12 @@ onMounted(loadFeedback)
   font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
 }
 
 .type-badge {
-  background: #f3f4f6;
-  color: #111827;
+  background: var(--bg-muted);
+  color: var(--text-primary);
 }
 
 .status-badge.pending {
@@ -658,11 +649,11 @@ onMounted(loadFeedback)
   justify-content: center;
   flex-shrink: 0;
   padding: 0 12px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
   cursor: pointer;
   background: #ffffff;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
@@ -681,9 +672,9 @@ onMounted(loadFeedback)
 
 .action-btn.success {
   min-width: 88px;
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
-  border-color: #111827;
+  border-color: var(--text-primary);
 }
 
 .action-btn.success:hover,
@@ -732,7 +723,7 @@ onMounted(loadFeedback)
 }
 
 .page-text {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 14px;
   font-weight: 600;
 }
@@ -753,7 +744,7 @@ onMounted(loadFeedback)
   max-width: 100%;
   overflow: hidden;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 18px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.18);
 }
@@ -767,14 +758,14 @@ onMounted(loadFeedback)
 }
 
 .dialog-title {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 25px;
   font-weight: 800;
 }
 
 .dialog-subtitle {
   margin-top: 8px;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 14px;
   line-height: 1.7;
 }
@@ -782,10 +773,10 @@ onMounted(loadFeedback)
 .close-btn {
   width: 42px;
   height: 42px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 50%;
   background: #ffffff;
-  color: #111827;
+  color: var(--text-primary);
   cursor: pointer;
   font-size: 22px;
   transition: all 0.2s ease;
@@ -813,7 +804,7 @@ onMounted(loadFeedback)
   gap: 8px;
   padding: 15px;
   background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 14px;
 }
 
@@ -828,7 +819,7 @@ onMounted(loadFeedback)
 }
 
 .detail-value {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 15px;
   line-height: 1.8;
   word-break: break-all;
@@ -854,7 +845,7 @@ onMounted(loadFeedback)
 
 .primary-btn {
   border: none;
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
 }
 

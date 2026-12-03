@@ -5,11 +5,21 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from backend.app.adapters.ml_service_client import MLServiceClient, MLServiceUnavailable
-from backend.app.models import Course, CourseResource, FeedbackEvent, KnowledgePoint, StudentProfile, StudentWeakness
-from backend.app.services.course_catalog import ai_prerequisites
+from backend.app.models import (
+    AuthoredCourse,
+    Course,
+    CourseResource,
+    FeedbackEvent,
+    KnowledgePoint,
+    StudentProfile,
+    StudentWeakness,
+)
+from backend.app.services.course_catalog import prerequisites_by_course
+from backend.app.services.publication_visibility import current_points
 
 STYLE_MAP = {
-    "lecture": "video",
+    "lecture": "text",
+    "lab": "project",
     "video_script": "video",
     "reading": "text",
     "review_card": "text",
@@ -46,11 +56,18 @@ class MLAdapter:
         knowledge_points = self._knowledge_points(db, course_id)
         resources = self._resources(db, course_id, knowledge_points)
 
-        diagnostics = self._diagnostics_from_weaknesses(weaknesses)
-        if not diagnostics:
-            diagnostics = self._diagnostics_from_requirement(requirement, knowledge_points)
-
-        previous_mastery = {point: round(max(0.0, min(1.0, score)), 4) for point, score in diagnostics.items()}
+        course_points = {point.name for point in knowledge_points}
+        diagnostics = self._diagnostics_from_requirement(requirement, knowledge_points)
+        diagnostics.update({
+            point: value for point, value in self._diagnostics_from_weaknesses(weaknesses).items()
+            if course_id is None or point in course_points
+        })
+        previous_mastery = {
+            point: value for point, value in self._diagnostics_from_profile(profile).items()
+            if course_id is None or point in course_points
+        }
+        # The latest measured score supersedes estimates inferred from a goal or weakness label.
+        diagnostics.update(previous_mastery)
         goals = [requirement]
         if profile and profile.goal and profile.goal not in goals:
             goals.append(profile.goal)
@@ -66,7 +83,7 @@ class MLAdapter:
             },
             "top_k": 6,
             "resources": resources,
-            "knowledge_graph": self._knowledge_graph(knowledge_points),
+            "knowledge_graph": self._knowledge_graph(db, knowledge_points),
             "course_context": self._course_context(db, course_id, requirement),
         }
 
@@ -146,7 +163,16 @@ class MLAdapter:
             profile = self._latest_profile(db, user_id)
             weaknesses = self._latest_weaknesses(db, user_id, profile.id if profile else None)
             knowledge_points = self._knowledge_points(db, course_id)
-            diagnostics = self._diagnostics_from_profile(profile) or self._diagnostics_from_weaknesses(weaknesses)
+            names = {point.name for point in knowledge_points}
+            previous_mastery = {
+                key: value for key, value in self._diagnostics_from_profile(profile).items()
+                if course_id is None or key in names
+            }
+            diagnostics = {
+                key: value for key, value in self._diagnostics_from_weaknesses(weaknesses).items()
+                if course_id is None or key in names
+            }
+            diagnostics.update(previous_mastery)
             if not diagnostics:
                 diagnostics = {point.name: 0.5 for point in knowledge_points} or {"general_foundation": 0.45}
             payload = {
@@ -156,12 +182,13 @@ class MLAdapter:
                     "goals": [profile.goal] if profile and profile.goal else [],
                     "preferred_styles": self._preferred_styles(profile),
                     "events": [],
-                    "previous_mastery": self._diagnostics_from_profile(profile),
+                    "previous_mastery": previous_mastery,
                 },
                 "feedback_events": [self._feedback_event_payload(event) for event in feedback_events],
+                "path_only": True,
                 "top_k": top_k,
                 "resources": self._resources(db, course_id, knowledge_points),
-                "knowledge_graph": self._knowledge_graph(knowledge_points),
+                "knowledge_graph": self._knowledge_graph(db, knowledge_points),
                 "course_context": self._course_context(db, course_id, profile.goal if profile and profile.goal else ""),
             }
             data = self.client.feedback(payload)
@@ -227,7 +254,7 @@ class MLAdapter:
         return query.order_by(StudentWeakness.id.desc()).limit(20).all()
 
     def _knowledge_points(self, db: Session, course_id: int | None) -> list[KnowledgePoint]:
-        query = db.query(KnowledgePoint)
+        query = db.query(KnowledgePoint).filter(current_points())
         if course_id is not None:
             query = query.filter(KnowledgePoint.course_id == course_id)
         return query.order_by(KnowledgePoint.id.asc()).all()
@@ -239,19 +266,24 @@ class MLAdapter:
         knowledge_points: list[KnowledgePoint],
     ) -> list[dict[str, Any]]:
         point_by_id = {item.id: item for item in knowledge_points}
-        query = db.query(CourseResource)
+        query = db.query(CourseResource).filter(CourseResource.status == "published")
         if course_id is not None:
             query = query.filter(CourseResource.course_id == course_id)
         resources = []
+        course_points = {point.name for point in knowledge_points}
         for item in query.order_by(CourseResource.id.asc()).all():
             point = point_by_id.get(item.knowledge_point_id)
             point_name = point.name if point else item.title
             difficulty = self._difficulty_value(point.difficulty if point else None)
+            described_points = (item.resource_metadata or {}).get("knowledge_points") or []
+            resource_points = [value for value in described_points if isinstance(value, str) and value in course_points]
+            if point_name not in resource_points:
+                resource_points.append(point_name)
             resources.append(
                 {
                     "resource_id": f"course_resource:{item.id}",
                     "title": item.title,
-                    "knowledge_points": [point_name],
+                    "knowledge_points": resource_points,
                     "difficulty": difficulty,
                     "style": STYLE_MAP.get(item.resource_type, "text"),
                     "estimated_minutes": self._estimated_minutes(item.resource_type),
@@ -262,12 +294,20 @@ class MLAdapter:
             )
         return resources
 
-    def _knowledge_graph(self, knowledge_points: list[KnowledgePoint]) -> list[dict[str, Any]]:
+    def _knowledge_graph(self, db: Session, knowledge_points: list[KnowledgePoint]) -> list[dict[str, Any]]:
         point_by_id = {item.id: item for item in knowledge_points}
-        catalog_prerequisites = ai_prerequisites()
+        names_by_course: dict[int, set[str]] = {}
+        for item in knowledge_points:
+            names_by_course.setdefault(item.course_id, set()).add(item.name)
+        authored_ids = {
+            course_id for (course_id,) in db.query(AuthoredCourse.course_id)
+            .filter(AuthoredCourse.course_id.in_(names_by_course))
+        }
+        catalogs = prerequisites_by_course()
         nodes = []
         for item in knowledge_points:
-            prerequisites = list(catalog_prerequisites.get(item.name) or [])
+            course_graph = catalogs.get(item.course.name, {}) if item.course and item.course_id not in authored_ids else {}
+            prerequisites = [name for name in course_graph.get(item.name, []) if name in names_by_course[item.course_id]]
             if not prerequisites and item.parent_id and item.parent_id in point_by_id:
                 prerequisites = [point_by_id[item.parent_id].name]
             nodes.append(

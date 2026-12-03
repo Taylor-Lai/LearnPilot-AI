@@ -1,1623 +1,642 @@
 <template>
-  <section class="tutor-page">
-    <div class="tutor-shell">
-      <header class="section-head hero-head">
-        <div class="hero-bg"></div>
-        <div class="hero-mask"></div>
-        <p class="eyebrow">INTELLIGENT TUTOR</p>
-        <h1>智能辅导 · AI 虚拟讲师</h1>
-        <p class="section-desc">
-          基于大模型的智能辅导系统，实时解答学习疑问，提供详细的知识讲解和个性化的学习建议。
-        </p>
-      </header>
-
-      <main class="tutor-layout">
-        <!-- 左侧问答区域 -->
-        <aside class="qa-panel">
-          <div class="panel-header">
-            <div>
-              <h3>学习问答</h3>
-              <p>输入你在学习过程中遇到的问题</p>
-            </div>
-          </div>
-
-          <div class="chat-container">
-            <div class="chat-messages" ref="chatMessagesRef">
-              <div v-for="msg in messages" :key="msg.id" class="message-item" :class="msg.role">
-                <div class="message-avatar">
-                  <span v-if="msg.role === 'user'">我</span>
-                  <span v-else>助教</span>
-                </div>
-                <div class="message-bubble">
-                  <p>{{ msg.text }}</p>
-                  <span class="message-time">{{ msg.time }}</span>
-                </div>
-              </div>
-              <div v-if="isTyping" class="message-item ai">
-                <div class="message-avatar">助教</div>
-                <div class="message-bubble typing-bubble">
-                  <span class="dot"></span>
-                  <span class="dot"></span>
-                  <span class="dot"></span>
-                </div>
-              </div>
-            </div>
-
-            <div class="input-area">
-              <textarea
-                v-model="inputText"
-                placeholder="请输入你遇到的问题，例如：什么是机器学习？如何理解卷积神经网络？..."
-                rows="3"
-                @keydown.ctrl.enter="sendMessage"
-                @keydown.meta.enter="sendMessage"
-              ></textarea>
-              <div class="input-actions">
-                <div class="prompt-suggestions">
-                  <button v-for="q in quickQuestions" :key="q" @click="useQuickQuestion(q)">
-                    {{ q }}
-                  </button>
-                </div>
-                <button class="send-btn" :disabled="isSending || !inputText.trim()" @click="sendMessage">
-                  {{ isSending ? '思考中...' : '发送提问' }}
-                </button>
-              </div>
-            </div>
-          </div>
-        </aside>
-
-        <!-- 右侧虚拟讲师区域 -->
-        <section class="explanation-panel">
-          <div class="panel-header">
-            <div>
-              <h3>虚拟讲师</h3>
-              <p>AI 实时生成针对性讲解</p>
-            </div>
-          </div>
-
-          <div class="explanation-content">
-            <!-- 数字人形象区域 -->
-            <div class="avatar-section">
-              <div class="digital-avatar">
-                <div class="avatar-circle">
-                  <div class="avatar-wave" v-if="isPlaying"></div>
-                  <span class="avatar-emoji">AI</span>
-                </div>
-                <div class="avatar-status">
-                  <span class="status-dot" :class="{ active: isPlaying }"></span>
-                  <span>{{ isPlaying ? '讲解中...' : '等待提问' }}</span>
-                </div>
-              </div>
-              <div class="voice-control">
-                <button class="voice-btn" @click="toggleVoice">
-                  <span>{{ isVoiceEnabled ? '语音已开启' : '语音已关闭' }}</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- 讲解内容区域 -->
-            <div class="explanation-text">
-              <div v-if="!currentExplanation" class="empty-explanation">
-                <div class="empty-icon">AI</div>
-                <h4>等待提问</h4>
-                <p>在左侧输入你的问题，AI助手将为你提供详细解答</p>
-                <div class="example-questions">
-                  <p>试试问这些问题：</p>
-                  <button v-for="q in exampleQuestions" :key="q" @click="useQuickQuestion(q)">
-                    {{ q }}
-                  </button>
-                </div>
-              </div>
-              <div v-else class="explanation-wrapper">
-                <div class="explanation-header">
-                  <span class="question-badge">当前问题</span>
-                  <div class="current-question">{{ currentQuestion }}</div>
-                </div>
-                <div class="explanation-body">
-                  <div class="explanation-markdown" v-html="renderedExplanation"></div>
-                  <section v-if="currentVisualAid?.nodes?.length" class="visual-aid" aria-label="知识图解">
-                    <h4>{{ currentVisualAid.title || '知识图解' }}</h4>
-                    <div class="visual-flow">
-                      <template v-for="(node, index) in currentVisualAid.nodes" :key="`${node.label}-${index}`">
-                        <article class="visual-node">
-                          <span>0{{ index + 1 }}</span>
-                          <strong>{{ node.label }}</strong>
-                          <p>{{ node.detail }}</p>
-                        </article>
-                        <span v-if="index < currentVisualAid.nodes.length - 1" class="visual-arrow">→</span>
-                      </template>
-                    </div>
-                  </section>
-                  <section v-if="currentEvidence.length" class="evidence-panel" aria-label="参考资料">
-                    <div class="evidence-heading">
-                      <div>
-                        <span>GROUNDED SOURCES</span>
-                        <h4>参考资料</h4>
-                      </div>
-                      <em>{{ currentEvidence.length }} 条可信来源</em>
-                    </div>
-                    <article v-for="item in currentEvidence" :key="item.key" class="evidence-card">
-                      <div class="evidence-index">{{ item.index }}</div>
-                      <div class="evidence-copy">
-                        <strong>{{ item.title }}</strong>
-                        <p v-if="item.snippet">{{ item.snippet }}</p>
-                        <div class="evidence-meta">
-                          <span>{{ item.source }}</span>
-                          <span v-if="item.location">{{ item.location }}</span>
-                        </div>
-                      </div>
-                      <a
-                        v-if="item.url"
-                        :href="item.url"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="evidence-link"
-                      >查看原文</a>
-                    </article>
-                  </section>
-                </div>
-                <div class="explanation-actions">
-                  <button class="action-btn" @click="copyExplanation">
-                    复制讲解
-                  </button>
-                  <button class="action-btn" @click="regenerateAnswer">
-                    重新讲解
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-      </main>
+  <main class="study-page tutor-page">
+    <header class="study-heading">
+      <div>
+        <h1>课程辅导</h1>
+        <p>带着课上的疑问来，沿着讲解和原文继续学。</p>
+      </div>
+      <label class="course-picker">
+        讨论范围
+        <select v-model="scope" :disabled="loadingCourses || clearing">
+          <option value="">全部课程</option>
+          <option v-for="course in courses" :key="course.id" :value="String(course.id)">
+            {{ course.name }}
+          </option>
+        </select>
+      </label>
+    </header>
+    <div v-if="courseError" class="notice" role="status">
+      课程目录加载失败。
+      <button @click="loadCourses">重新加载</button>
     </div>
-  </section>
+    <div class="study-grid">
+      <section class="study-card conversation">
+        <div class="card-heading">
+          <h2>
+            <MessagesSquare :size="21" />
+            学习对话
+          </h2>
+          <button
+            v-if="turns.length || cached.length || oldMessages.length"
+            :disabled="busy || historyLoading || clearing"
+            class="text-action"
+            @click="clearConversation"
+          >
+            清空对话
+          </button>
+        </div>
+        <p v-if="pinnedResource" class="notice">
+          讨论资料 · {{ route.query.materialTitle || '当前章节资料' }}
+          <button type="button" @click="materialSelected = false">改问整门课</button>
+        </p>
+        <p v-if="historyLoading" role="status">正在读取学习记录…</p>
+        <p v-else-if="historyError" class="notice" role="alert">
+          {{ historyError }}
+          <button @click="restore">重新加载</button>
+        </p>
+        <details v-if="cached.length || oldMessages.length" class="turn">
+          <summary>旧版学习记录</summary>
+          <template v-if="cached.length">
+            <p class="helper">本浏览器保存的旧版课程对话</p>
+            <article v-for="(turn, index) in cached" :key="index">
+              <h3>{{ turn.question }}</h3>
+              <div class="study-prose" v-html="renderMarkdown(turn.answer)"></div>
+              <button v-if="turn.evidence?.length" @click="showCached(turn)">
+                参考资料 ({{ turn.evidence.length }})
+              </button>
+            </article>
+          </template>
+          <template v-if="oldMessages.length">
+            <p class="helper">早期服务器记录未保存课程和引用，按发送顺序列出。</p>
+            <div v-for="message in oldMessages" :key="message.id">
+              <strong>{{ message.role === 'user' ? '你的问题' : '导师回复' }}</strong>
+              <div class="study-prose" v-html="renderMarkdown(message.content)"></div>
+            </div>
+          </template>
+        </details>
+        <div v-if="!turns.length && !historyLoading && !historyError" class="tutor-welcome">
+          <div class="welcome-mark"><BookOpenText :size="34" :stroke-width="1.5" /></div>
+          <h3>今天想弄懂什么？</h3>
+          <p>可以贴入题目、描述卡住的步骤，或从一个问题开始。</p>
+          <div class="suggestions">
+            <button v-for="prompt in examples" :key="prompt" @click="draftSuggestion(prompt)">
+              {{ prompt }}
+              <ArrowUpRight :size="15" />
+            </button>
+          </div>
+        </div>
+        <div v-if="turns.length" class="turn-list">
+          <article
+            v-for="(turn, i) in turns"
+            :key="turn.id"
+            class="turn"
+            :class="{ selected: active === i }"
+          >
+            <h3>{{ turn.question }}</h3>
+            <p v-if="turn.fallback" class="helper">
+              {{
+                turn.evidence.length
+                  ? '本次使用本地模式，以下为检索到的原文摘录。'
+                  : '本次使用本地模式生成学习提示。'
+              }}
+            </p>
+            <div class="study-prose" v-html="renderMarkdown(turn.answer)"></div>
+            <details v-if="turn.visual?.nodes?.length || turn.hints?.length || turn.next">
+              <summary>学习提示与下一步</summary>
+              <ol v-if="turn.visual?.nodes?.length">
+                <li v-for="node in turn.visual.nodes" :key="node.label">
+                  <strong>{{ node.label }}</strong>
+                  · {{ node.detail }}
+                </li>
+              </ol>
+              <ul v-if="turn.hints?.length">
+                <li v-for="hint in turn.hints" :key="hint">{{ hint }}</li>
+              </ul>
+              <p v-if="turn.next">{{ turn.next }}</p>
+            </details>
+            <div class="turn-tools">
+              <button @click="selectTurn(i)">
+                <BookOpen :size="15" />
+                参考资料 ({{ turn.evidence.length }})
+              </button>
+              <button @click="speak(turn)">
+                <Volume2 :size="15" />
+                {{ spoken === turn.id ? '停止朗读' : '朗读' }}
+              </button>
+              <button @click="copy(turn.answer)">
+                <Copy :size="15" />
+                复制
+              </button>
+              <button
+                v-if="i === turns.length - 1"
+                :disabled="!canSend"
+                @click="send(turn.question, true)"
+              >
+                <RotateCcw :size="15" />
+                重新回答
+              </button>
+            </div>
+          </article>
+        </div>
+        <div ref="composer" class="composer">
+          <div v-if="busy" class="turn">
+            <h3>{{ pendingQuestion }}</h3>
+            <p role="status">{{ streamStatus }}</p>
+            <div v-if="draftAnswer" class="study-prose" v-html="renderMarkdown(draftAnswer)"></div>
+            <button type="button" class="text-action" @click="controller?.abort()">停止回答</button>
+          </div>
+          <p v-if="!platform.aiTutorEnabled" class="notice" role="status">
+            辅导提问已暂停，仍可查看本次会话的讲解与引用。
+          </p>
+          <p v-if="error" class="notice" role="alert">
+            {{ error }}
+            <button @click="restore">重新加载学习记录</button>
+          </p>
+          <p v-if="feedback" class="helper" role="status">{{ feedback }}</p>
+          <form @submit.prevent="send(input)">
+            <label for="tutor-input">{{ turns.length ? '继续追问' : '你的问题' }}</label>
+            <textarea
+              id="tutor-input"
+              ref="questionBox"
+              v-model="input"
+              @input="editDraft($event.target.value)"
+              rows="3"
+              maxlength="4000"
+              placeholder="例如，为什么卷积核能识别边缘？"
+              @keydown.ctrl.enter.prevent="send(input)"
+              @keydown.meta.enter.prevent="send(input)"
+            ></textarea>
+            <div class="compose-actions">
+              <span>Ctrl / ⌘ + Enter 发送</span>
+              <button class="primary-action" :disabled="!canSend || !input.trim()">
+                <Send :size="16" />
+                发送
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+      <aside class="study-card source-panel">
+        <div class="card-heading">
+          <h2>
+            <LibraryBig :size="20" />
+            参考资料
+          </h2>
+        </div>
+        <template v-if="selected">
+          <p class="context-question">{{ selected.question }}</p>
+          <p v-if="selected.fallback" class="helper">本次使用内置教学讲解。</p>
+          <p v-if="!selected.evidence.length" class="source-empty">
+            此回答没有匹配到课程来源，可用教材中的术语继续追问。
+          </p>
+          <article
+            v-for="(item, index) in selected.evidence"
+            :key="[item.chunk_id, item.quote_start, index].join('-')"
+            class="source-item"
+          >
+            <span class="source-meta">
+              [{{ item.citation_id || index + 1 }}] {{ item.source }} {{ item.location }}
+            </span>
+            <h3>{{ item.title }}</h3>
+            <blockquote v-if="item.snippet">{{ item.snippet }}</blockquote>
+            <a
+              v-if="externalSource(item.source_url)"
+              :href="externalSource(item.source_url)"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              查看原文
+              <ArrowUpRight :size="15" />
+            </a>
+            <RouterLink
+              v-else-if="['course', 'catalog'].includes(item.source_kind)"
+              :to="{
+                path: '/resources',
+                query: {
+                  open: item.resource_id,
+                  course: item.course_id || undefined,
+                  start: item.quote_start,
+                  end: item.quote_end,
+                  turn: item.citation_id ? selected.id : undefined,
+                  cite: item.citation_id,
+                },
+              }"
+            >
+              查看资料
+              <ArrowRight :size="15" />
+            </RouterLink>
+          </article>
+        </template>
+        <p v-else class="source-empty">提问后，在这里核对讲解所引用的课程、章节和原文摘录。</p>
+        <RouterLink class="library-link" to="/resources">
+          浏览学习资料
+          <ArrowRight :size="16" />
+        </RouterLink>
+      </aside>
+    </div>
+  </main>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
-import { marked } from 'marked'
-import { askTutor } from '../api/tutor'
+import { catalogForCourse, courses as catalogEntries, refreshCatalog } from '../stores/courseCatalog'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import {
+  ArrowRight,
+  ArrowUpRight,
+  BookOpen,
+  BookOpenText,
+  Copy,
+  LibraryBig,
+  MessagesSquare,
+  RotateCcw,
+  Send,
+  Volume2,
+} from 'lucide-vue-next'
+import { streamTutor, getTutorCourses, getTutorHistory, clearTutorHistory } from '../api/tutor'
 import { getCurrentProfile } from '../api/path'
-import { buildLearningPathProfilePayload } from '../utils/profile'
+import { renderMarkdown } from '../utils/contentPresentation'
 import { getStoredUserId } from '../utils/user'
+import { platform } from '../stores/platform'
+import {
+  conversationContext,
+  externalSource,
+  persistConversation,
+  restoreConversation,
+} from '../utils/tutorNotebook'
 
-
-marked.setOptions({
-  breaks: true,
-  gfm: true,
-  headerIds: false,
-  mangle: false,
-})
-
-const inputText = ref('')
-const isSending = ref(false)
-const isTyping = ref(false)
-const isPlaying = ref(false)
-const isVoiceEnabled = ref(true)
-const currentQuestion = ref('')
-const currentExplanation = ref('')
-const currentVisualAid = ref(null)
-const currentEvidence = ref([])
-const chatMessagesRef = ref(null)
-
-const messages = ref([
-  {
-    id: 1,
-    role: 'ai',
-    text: '你好！我是你的智能学习助手。在学习过程中遇到任何问题，都可以随时问我，我会为你提供详细的解答和讲解。',
-    time: getCurrentTime(),
-    isWelcome: true,
+const route = useRoute()
+const user = getStoredUserId()
+const scope = ref('')
+const materialSelected = ref(true)
+const pinnedResource = computed(() =>
+  materialSelected.value && scope.value && String(route.query.course) === scope.value
+    ? Number(route.query.resource_id) || undefined
+    : undefined,
+)
+watch(
+  () => route.query.resource_id,
+  () => {
+    materialSelected.value = true
   },
-])
+)
+const courses = ref([])
+const loadingCourses = ref(false)
+const courseError = ref(false)
+const profile = ref(null)
+const input = ref('')
+const turns = ref([])
+const active = ref(-1)
+const cached = ref([])
+const oldMessages = ref([])
+const selectedCache = ref(null)
+const historyLoading = ref(false)
+const historyError = ref('')
+const clearing = ref(false)
+let revision = ''
+let historyController
+const busy = ref(false)
+const error = ref('')
+const feedback = ref('')
+const spoken = ref(null)
+const questionBox = ref(null)
+const composer = ref(null)
+let controller
+const streamStatus = ref('')
+const pendingQuestion = ref('')
+const draftAnswer = ref('')
+function updateStream(event) {
+  if (event.type === 'delta') draftAnswer.value += event.text
+  if (event.type === 'status') {
+    streamStatus.value =
+      {
+        retrieving: '正在查找课程资料…',
+        retrieved: `已找到 ${event.count || 0} 条课程依据。`,
+        generating: '正在生成讲解…',
+        local: '正在整理内置讲解…',
+      }[event.stage] || ''
+  }
+}
+let utterance
+let mounted = true
+let pendingRouteDraft = null
+const hasRouteContext = computed(() =>
+  Boolean(route.query.course || route.query.courseName || route.query.question || route.query.topic),
+)
+const selected = computed(() => selectedCache.value || turns.value[active.value])
+const canSend = computed(
+  () =>
+    !busy.value &&
+    !clearing.value &&
+    !historyLoading.value &&
+    !historyError.value &&
+    !loadingCourses.value &&
+    !(courseError.value && hasRouteContext.value) &&
+    platform.aiTutorEnabled,
+)
 
-const quickQuestions = [
-  '什么是机器学习？',
-  '解释一下反向传播算法',
-  'Python中如何实现快速排序？',
-  '什么是卷积神经网络？',
-]
-
-const exampleQuestions = [
-  '什么是梯度下降？',
-  '解释一下过拟合和欠拟合',
-  'React Hooks是什么？',
-  '如何理解闭包？',
-]
-
-function sanitizeHtml(html) {
-  if (!html) return ''
-  return html
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/<img\b[^>]*>/gi, '')
-    .replace(/\son\w+\s*=\s*["'][^"']*["']/gi, '')
-    .replace(/\son\w+\s*=\s*[^\s>]+/gi, '')
-    .replace(/javascript:/gi, '')
+function selectTurn(index) {
+  selectedCache.value = null
+  active.value = index
 }
 
-const renderedExplanation = computed(() => {
-  if (!currentExplanation.value) return ''
-  try {
-    return sanitizeHtml(marked(currentExplanation.value))
-  } catch {
-    return sanitizeHtml(`<pre>${currentExplanation.value}</pre>`)
-  }
+function showCached(turn) {
+  selectedCache.value = turn
+  active.value = -1
+}
+const examples = computed(() => {
+  if (pinnedResource.value)
+    return ['概括这份资料的主要观点', '请用一个例子说明文中的概念', '我可以怎样检验自己的理解？']
+  const selected = courses.value.find((entry) => String(entry.id) === scope.value)
+  const entry = catalogForCourse(selected)
+  const topics = entry?.chapters.flatMap((chapter) => chapter.points.slice(0, 1)).slice(0, 3) || []
+  return topics.length
+    ? topics.map((point) => '请用例子讲解' + point.name)
+    : ['如何开始学习这门课？', '可以帮我梳理一个概念吗？', '怎样检查我是否掌握了它？']
 })
 
-function getCurrentTime() {
-  const now = new Date()
-  return `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`
+function draftKey() {
+  return `learnpilot.tutor.draft.${user}.${scope.value || 'all'}`
 }
 
-function scrollToBottom() {
-  nextTick(() => {
-    if (chatMessagesRef.value) {
-      chatMessagesRef.value.scrollTop = chatMessagesRef.value.scrollHeight
-    }
-  })
-}
-
-const DEFAULT_COURSE_ID = 1
-
-async function fetchTutorProfile() {
+function rememberDraft(value) {
   try {
-    const res = await getCurrentProfile()
-    const profile = res?.profile
-    if (!profile) return null
-    return buildLearningPathProfilePayload(profile)
+    if (value) sessionStorage.setItem(draftKey(), value)
+    else sessionStorage.removeItem(draftKey())
   } catch {
-    return null
+    /* Private browsing may disable storage. */
   }
 }
 
-function buildTutorRequestContext() {
+function editDraft(value) {
+  if (hasRouteContext.value && (loadingCourses.value || courseError.value)) {
+    // The route's course is unresolved. Saving now would overwrite another scope's draft.
+    pendingRouteDraft = { path: route.fullPath, value }
+  } else {
+    rememberDraft(value)
+  }
+}
+
+function draftSuggestion(prompt) {
+  input.value = prompt
+  editDraft(prompt)
+  questionBox.value?.focus()
+}
+
+function displayTurn(id, question, result) {
   return {
-    userId: getStoredUserId() ?? undefined,
-    courseId: DEFAULT_COURSE_ID,
+    id,
+    question,
+    answer: result.answer.replace(/\n#{2,3}\s*参考资料\s*\n[\s\S]*$/i, '').trim() || result.answer,
+    evidence: result.evidence || [],
+    hints: result.hints,
+    next: result.next_action,
+    visual: result.visual_aid,
+    fallback: result.generation_meta?.fallback_used,
   }
 }
 
-function normalizeWeakPointsList(items) {
-  if (!Array.isArray(items)) return []
-
-  return items
-    .map((item) => {
-      if (typeof item === 'string') return item.trim()
-      if (item && typeof item === 'object') {
-        return String(item.name || item.label || item.knowledge_point || '').trim()
-      }
-      return ''
-    })
-    .filter(Boolean)
+function clearCache(course) {
+  for (const storage of [sessionStorage, localStorage]) persistConversation(storage, user, course, [])
 }
 
-function parseWeakPointsValue(value) {
-  if (value == null || value === '') return []
-
-  if (Array.isArray(value)) {
-    return normalizeWeakPointsList(value)
-  }
-
-  if (typeof value !== 'string') return []
-
-  let current = value.trim()
-  if (!current) return []
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const candidates = [current, current.replace(/'/g, '"')]
-
-    for (const candidate of candidates) {
-      try {
-        const parsed = JSON.parse(candidate)
-        if (Array.isArray(parsed)) {
-          return normalizeWeakPointsList(parsed)
-        }
-        if (typeof parsed === 'string') {
-          current = parsed.trim()
-          break
-        }
-      } catch {
-        // try next candidate
-      }
-    }
-
-    if (!current.startsWith('[') && !current.startsWith('{')) {
-      break
-    }
-  }
-
-  if (current.includes('、')) {
-    return current.split('、').map((item) => item.trim()).filter(Boolean)
-  }
-  if (current.includes(',')) {
-    return current.split(',').map((item) => item.trim()).filter(Boolean)
-  }
-
-  return [current]
-}
-
-function normalizeTutorProfile(profile) {
-  if (!profile) return undefined
-
-  const weakPoints = parseWeakPointsValue(profile.weak_points)
-  const normalizedProfile = {
-    ...profile,
-    weak_points: Array.isArray(weakPoints) ? [...weakPoints] : [],
-  }
-
-  return normalizedProfile
-}
-
-function buildChatHistory(list, maxItems = 8) {
-  return list
-    .filter((item) => !item.isWelcome && !item.isError)
-    .slice(-maxItems)
-    .map((item) => (item.role === 'user' ? `用户：${item.text}` : `助手：${item.text}`))
-}
-
-function adaptTutorResponse(res) {
-  const answer = res?.answer || ''
-  const hints = Array.isArray(res?.hints) ? res.hints : []
-  const nextAction = res?.next_action || ''
-  const evidence = Array.isArray(res?.evidence) ? res.evidence : []
-
-  const firstParagraph = answer.split(/\n\n+/)[0]?.trim() || answer
-  const message =
-    firstParagraph.length > 200 ? `${firstParagraph.slice(0, 200)}...` : firstParagraph
-
-  let detailed = evidence.length
-    ? answer.replace(/\n#{2,3}\s*参考资料\s*\n[\s\S]*$/i, '').trim()
-    : answer
-
-  if (hints.length) {
-    detailed += `\n\n### 提示\n${hints.map((hint) => `- ${hint}`).join('\n')}`
-  }
-
-  if (nextAction) {
-    detailed += `\n\n### 下一步建议\n${nextAction}`
-  }
-
-  return {
-    message,
-    detailedExplanation: detailed,
-    visualAid: res?.visual_aid || null,
-    evidence: evidence.map((item, index) => ({
-      key: `${item.resource_id || 'source'}-${item.chunk_id || index}`,
-      index: String(index + 1).padStart(2, '0'),
-      title: item.title || '课程参考资料',
-      source: item.source || '人工智能课程知识库',
-      location: item.location || '',
-      snippet: item.snippet || item.summary || '',
-      url: /^https?:\/\//i.test(item.source_url || '') ? item.source_url : '',
-    })),
-  }
-}
-
-async function requestTutorAnswer(question, { appendUserMessage = true } = {}) {
-  const profile = await fetchTutorProfile()
-  const history = buildChatHistory(messages.value)
-
-  if (appendUserMessage) {
-    messages.value.push({
-      id: Date.now(),
-      role: 'user',
-      text: question,
-      time: getCurrentTime(),
-    })
-    inputText.value = ''
-    scrollToBottom()
-  }
-
-  isSending.value = true
-  isTyping.value = true
-
+async function restore() {
+  controller?.abort()
+  controller = null
+  busy.value = false
+  historyController?.abort()
+  const loading = new AbortController()
+  historyController = loading
+  const course = scope.value
+  stopSpeech()
+  turns.value = []
+  cached.value = []
+  oldMessages.value = []
+  selectTurn(-1)
+  error.value = ''
+  feedback.value = ''
+  historyError.value = ''
+  revision = ''
+  historyLoading.value = true
   try {
-    const { userId, courseId } = buildTutorRequestContext()
-    const normalizedProfile = normalizeTutorProfile(profile)
-    const res = await askTutor({
-      question,
-      profile: normalizedProfile,
-      history,
-      userId,
-      courseId,
-    })
-    const adapted = adaptTutorResponse(res)
-
-    isTyping.value = false
-
-    messages.value.push({
-      id: Date.now() + 1,
-      role: 'ai',
-      text: adapted.message,
-      time: getCurrentTime(),
-    })
-    scrollToBottom()
-
-    currentQuestion.value = question
-    currentExplanation.value = adapted.detailedExplanation
-    currentVisualAid.value = adapted.visualAid
-    currentEvidence.value = adapted.evidence
-    startVoicePlay(adapted.detailedExplanation)
-  } catch {
-    isTyping.value = false
-    messages.value.push({
-      id: Date.now() + 1,
-      role: 'ai',
-      text: '智能辅导服务暂时不可用，请稍后重试。',
-      time: getCurrentTime(),
-      isError: true,
-    })
-    scrollToBottom()
-  } finally {
-    isSending.value = false
-  }
-}
-
-async function sendMessage() {
-  const text = inputText.value.trim()
-  if (!text || isSending.value) return
-  await requestTutorAnswer(text)
-}
-
-function useQuickQuestion(question) {
-  if (isSending.value) return
-  inputText.value = question
-  sendMessage()
-}
-
-async function regenerateAnswer() {
-  if (!currentQuestion.value || isSending.value) return
-
-  isSending.value = true
-  isTyping.value = true
-
-  try {
-    const profile = await fetchTutorProfile()
-    const history = buildChatHistory(messages.value)
-    const { userId, courseId } = buildTutorRequestContext()
-    const normalizedProfile = normalizeTutorProfile(profile)
-    const res = await askTutor({
-      question: currentQuestion.value,
-      profile: normalizedProfile,
-      history,
-      userId,
-      courseId,
-    })
-    const adapted = adaptTutorResponse(res)
-
-    isTyping.value = false
-
-    const lastAiMessage = [...messages.value]
-      .reverse()
-      .find((item) => item.role === 'ai' && !item.isWelcome && !item.isError)
-
-    if (lastAiMessage) {
-      lastAiMessage.text = adapted.message
-      lastAiMessage.time = getCurrentTime()
-    } else {
-      messages.value.push({
-        id: Date.now(),
-        role: 'ai',
-        text: adapted.message,
-        time: getCurrentTime(),
-      })
+    const data = await getTutorHistory(course, loading.signal)
+    if (!mounted || loading.signal.aborted || course !== scope.value || getStoredUserId() !== user)
+      return
+    if (data.user_id !== user) throw new Error('登录信息已变化，请重新登录。')
+    turns.value = data.items.map((item) => displayTurn(item.id, item.question, item.result))
+    revision = data.revision
+    if (revision) clearCache(course)
+    else {
+      const known = new Set(turns.value.map((t) => JSON.stringify([t.question, t.answer])))
+      for (const storage of [sessionStorage, localStorage]) {
+        for (const turn of restoreConversation(storage, user, course)) {
+          const key = JSON.stringify([turn.question, turn.answer])
+          if (!known.has(key)) cached.value.push(turn)
+          known.add(key)
+        }
+      }
     }
-
-    currentExplanation.value = adapted.detailedExplanation
-    currentVisualAid.value = adapted.visualAid
-    currentEvidence.value = adapted.evidence
-    startVoicePlay(adapted.detailedExplanation)
-    scrollToBottom()
-  } catch {
-    isTyping.value = false
-    messages.value.push({
-      id: Date.now(),
-      role: 'ai',
-      text: '智能辅导服务暂时不可用，请稍后重试。',
-      time: getCurrentTime(),
-      isError: true,
-    })
-    scrollToBottom()
+    oldMessages.value = data.legacy_messages
+    selectTurn(turns.value.length - 1)
+  } catch (cause) {
+    if (!loading.signal.aborted && mounted) historyError.value = cause.message || '学习记录加载失败。'
   } finally {
-    isSending.value = false
+    if (historyController === loading) historyLoading.value = false
   }
 }
 
-function copyExplanation() {
-  const text = currentExplanation.value
-  navigator.clipboard.writeText(text).then(() => {
-    alert('讲解内容已复制到剪贴板')
-  }).catch(() => {
-    alert('复制失败，请手动复制')
-  })
+function routeQuestion() {
+  const { question, topic } = route.query
+  if (typeof question === 'string') return question.slice(0, 4000)
+  if (typeof topic === 'string' && topic.trim()) return `请用例子讲解“${topic.slice(0, 220)}”。`
+  return ''
 }
 
-function toggleVoice() {
-  isVoiceEnabled.value = !isVoiceEnabled.value
+function restoreDraft() {
+  try {
+    input.value = sessionStorage.getItem(draftKey()) || ''
+  } catch {
+    input.value = ''
+  }
 }
 
-function startVoicePlay() {
-  if (!isVoiceEnabled.value) return
+watch(
+  scope,
+  () => {
+    restoreDraft()
+    restore()
+  },
+  { immediate: true, flush: 'sync' },
+)
+function selectRouteCourse() {
+  const requested = String(route.query.course || '')
+  const topic = String(route.query.topic || '')
+  const matchingCatalogs = catalogEntries.value.filter((entry) =>
+    entry.chapters.some((chapter) => chapter.points.some((point) => point.name === topic)),
+  )
+  const name =
+    route.query.courseName || (matchingCatalogs.length === 1 ? matchingCatalogs[0].course.name : '')
+  const match =
+    courses.value.find((course) => String(course.id) === requested) ||
+    courses.value.find((course) => course.name === name)
+  if (requested || name || topic) scope.value = match ? String(match.id) : ''
+  const edited = pendingRouteDraft?.path === route.fullPath
+  const value = edited ? pendingRouteDraft.value : routeQuestion()
+  pendingRouteDraft = null
+  if (edited || value) {
+    input.value = value
+    rememberDraft(value)
+    if (!edited) questionBox.value?.focus()
+  }
+}
+watch(
+  () => [route.query.course, route.query.courseName, route.query.question, route.query.topic],
+  () => {
+    if (!loadingCourses.value) selectRouteCourse()
+  },
+)
+async function loadCourses() {
+  void refreshCatalog()
+  loadingCourses.value = true
+  courseError.value = false
+  try {
+    courses.value = await getTutorCourses()
+    selectRouteCourse()
+  } catch {
+    courseError.value = true
+  } finally {
+    loadingCourses.value = false
+  }
+}
+onMounted(() => {
+  loadCourses()
+  getCurrentProfile()
+    .then((result) => {
+      profile.value = result.profile
+    })
+    .catch(() => {})
+})
 
-  isPlaying.value = true
-  setTimeout(() => {
-    isPlaying.value = false
-  }, 3000)
+async function send(value, replace = false) {
+  const question = value.trim()
+  if (!canSend.value || !question || user !== getStoredUserId()) return
+  const course = Number(scope.value) || null
+  const preceding = replace ? turns.value.slice(0, -1) : turns.value
+  busy.value = true
+  const sending = new AbortController()
+  controller = sending
+  streamStatus.value = '正在提交问题…'
+  pendingQuestion.value = question
+  draftAnswer.value = ''
+  error.value = ''
+  feedback.value = ''
+  stopSpeech()
+  try {
+    const name = courses.value.find((item) => item.id === course)?.name
+    const response = await streamTutor(
+      {
+        question,
+        courseId: course,
+        resourceId: pinnedResource.value,
+        replaceTurnId: replace ? turns.value.at(-1).id : undefined,
+        historyRevision: revision,
+        history: conversationContext(preceding),
+        profile: name ? { ...profile.value, course: name } : profile.value,
+      },
+      sending.signal,
+      (event) => {
+        if (controller === sending && !sending.signal.aborted) updateStream(event)
+      },
+    )
+    if (!mounted || sending.signal.aborted || controller !== sending || getStoredUserId() !== user)
+      return
+    turns.value = [...preceding, displayTurn(response.turn_id, question, response)].slice(-20)
+    selectTurn(turns.value.length - 1)
+    if (!replace && input.value.trim() === question) {
+      input.value = ''
+      rememberDraft('')
+    }
+    await nextTick()
+    composer.value?.previousElementSibling?.lastElementChild?.scrollIntoView({
+      block: 'start',
+      behavior: 'smooth',
+    })
+  } catch (cause) {
+    if (!mounted || controller !== sending) return
+    if (sending.signal.aborted) feedback.value = '已停止回答。'
+    else error.value = cause.message || '请求失败，可以重新发送。'
+  } finally {
+    if (controller === sending) {
+      busy.value = false
+      controller = null
+      draftAnswer.value = ''
+    }
+  }
 }
 
-onMounted(() => {})
+function stopSpeech() {
+  if (utterance) {
+    utterance.onend = null
+    utterance.onerror = null
+    window.speechSynthesis?.cancel()
+    utterance = null
+  }
+  spoken.value = null
+}
+function speak(turn) {
+  if (spoken.value === turn.id) {
+    stopSpeech()
+    return
+  }
+  stopSpeech()
+  if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+    feedback.value = '当前浏览器不支持语音朗读，可复制讲解使用系统朗读功能。'
+    return
+  }
+  utterance = new SpeechSynthesisUtterance(turn.answer.replace(/[#*_`]/g, ''))
+  utterance.lang = 'zh-CN'
+  utterance.onend = () => {
+    spoken.value = null
+  }
+  utterance.onerror = () => {
+    spoken.value = null
+    feedback.value = '浏览器无法朗读此回复，请检查系统语音。'
+  }
+  spoken.value = turn.id
+  feedback.value = ''
+  window.speechSynthesis.speak(utterance)
+}
+async function copy(answer) {
+  try {
+    await navigator.clipboard.writeText(answer)
+    feedback.value = '已复制讲解。'
+  } catch {
+    feedback.value = '浏览器未允许复制，请选中讲解文字后手动复制。'
+  }
+}
+async function clearConversation() {
+  if (
+    clearing.value ||
+    busy.value ||
+    !window.confirm('清空当前讨论范围的学习对话？此操作会同步到你的其他设备。')
+  )
+    return
+  stopSpeech()
+  clearing.value = true
+  const course = scope.value
+  try {
+    const data = await clearTutorHistory(course)
+    clearCache(course)
+    if (mounted && course === scope.value) {
+      revision = data.revision
+      turns.value = []
+      oldMessages.value = []
+      cached.value = []
+      selectTurn(-1)
+      feedback.value = '对话已清空。'
+      error.value = ''
+    }
+  } catch (cause) {
+    if (mounted && course === scope.value) error.value = cause.message || '对话清空失败。'
+  } finally {
+    clearing.value = false
+  }
+}
+onBeforeUnmount(() => {
+  mounted = false
+  historyController?.abort()
+  controller?.abort()
+  stopSpeech()
+})
 </script>
-
-<style scoped>
-.tutor-page {
-  min-height: 100vh;
-  padding: 32px;
-  background: #f7f8fa;
-  color: #111827;
-  box-sizing: border-box;
-}
-
-.tutor-shell {
-  width: 100%;
-  max-width: 1600px;
-  margin: 0 auto;
-}
-
-/* 头部样式 */
-.section-head {
-  position: relative;
-  overflow: hidden;
-  border-radius: 18px;
-  padding: 54px 34px 24px 34px;
-  margin: 0 0 24px;
-  text-align: center;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
-}
-
-.page-back-link {
-  position: absolute;
-  left: 24px;
-  top: 22px;
-  margin: 0 0 16px;
-  padding: 8px 18px;
-  border: none;
-  background: #f3f4f6;
-  border-radius: 30px;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 600;
-  color: #111827;
-  transition: all 0.2s ease;
-}
-
-.page-back-link:hover {
-  background: #111827;
-  color: #ffffff;
-}
-
-.eyebrow {
-  margin: 0 0 10px;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #6b7280;
-}
-
-.section-head h1 {
-  max-width: 760px;
-  margin: 0 auto 10px;
-  font-size: 34px;
-  line-height: 1.25;
-  color: #111827;
-}
-
-.section-desc {
-  max-width: 760px;
-  margin: 0 auto;
-  line-height: 1.9;
-  font-size: 15px;
-  color: #4b5563;
-}
-
-/* 主布局 */
-.tutor-layout {
-  display: grid;
-  grid-template-columns: 1fr 1.2fr;
-  gap: 24px;
-  align-items: stretch;
-}
-
-/* 左侧问答面板 */
-.qa-panel {
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 18px;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.panel-header {
-  padding: 20px 24px;
-  border-bottom: 1px solid #e5e7eb;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  background: #ffffff;
-}
-
-.panel-header h3 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 800;
-  color: #111827;
-}
-
-.panel-header p {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: #6b7280;
-}
-
-/* 聊天区域 */
-.chat-container {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  padding: 20px;
-}
-
-.chat-messages {
-  flex: 1;
-  max-height: 500px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  margin-bottom: 20px;
-}
-
-.chat-messages::-webkit-scrollbar {
-  width: 4px;
-}
-
-.chat-messages::-webkit-scrollbar-track {
-  background: #f1f1f1;
-  border-radius: 10px;
-}
-
-.chat-messages::-webkit-scrollbar-thumb {
-  background: #c4c4c4;
-  border-radius: 10px;
-}
-
-.message-item {
-  display: flex;
-  gap: 12px;
-}
-
-.message-item.user {
-  flex-direction: row-reverse;
-}
-
-.message-avatar {
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
-  background: #f3f4f6;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 14px;
-  font-weight: 700;
-  flex-shrink: 0;
-  border: 1px solid #e5e7eb;
-}
-
-.message-item.user .message-avatar {
-  background: #111827;
-  color: #ffffff;
-  border-color: #111827;
-}
-
-.message-bubble {
-  max-width: 80%;
-  padding: 12px 16px;
-  border-radius: 16px;
-  background: #f9fafb;
-  border: 1px solid #e5e7eb;
-}
-
-.message-item.user .message-bubble {
-  background: #111827;
-  color: #ffffff;
-  border-color: #111827;
-}
-
-.message-bubble p {
-  margin: 0;
-  line-height: 1.6;
-  font-size: 14px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.message-time {
-  display: block;
-  margin-top: 6px;
-  font-size: 11px;
-  color: #9ca3af;
-}
-
-.message-item.user .message-time {
-  color: rgba(255, 255, 255, 0.6);
-}
-
-.typing-bubble {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  padding: 14px 16px;
-}
-
-.typing-bubble .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #6b7280;
-  animation: typing 1.4s infinite;
-}
-
-.typing-bubble .dot:nth-child(2) {
-  animation-delay: 0.2s;
-}
-
-.typing-bubble .dot:nth-child(3) {
-  animation-delay: 0.4s;
-}
-
-@keyframes typing {
-  0%, 60%, 100% {
-    opacity: 0.3;
-    transform: translateY(0);
-  }
-  30% {
-    opacity: 1;
-    transform: translateY(-4px);
-  }
-}
-
-/* 输入区域 */
-.input-area {
-  border-top: 1px solid #e5e7eb;
-  padding-top: 16px;
-}
-
-.input-area textarea {
-  width: 100%;
-  border: 1px solid #e5e7eb;
-  border-radius: 16px;
-  padding: 12px 16px;
-  resize: vertical;
-  font-size: 14px;
-  line-height: 1.6;
-  font-family: inherit;
-  outline: none;
-  background: #f9fafb;
-  color: #111827;
-  box-sizing: border-box;
-  transition: all 0.2s ease;
-}
-
-.input-area textarea:focus {
-  border-color: #667eea;
-  box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.15);
-  background: #ffffff;
-}
-
-.input-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 12px;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.prompt-suggestions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.prompt-suggestions button {
-  padding: 6px 14px;
-  border: 1px solid #e5e7eb;
-  border-radius: 20px;
-  background: #f3f4f6;
-  color: #111827;
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  font-weight: 500;
-}
-
-.prompt-suggestions button:hover {
-  background: #111827;
-  color: #ffffff;
-  border-color: #111827;
-  transform: translateY(-1px);
-}
-
-.send-btn {
-  padding: 8px 24px;
-  border: none;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  color: #ffffff;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.send-btn:hover:not(:disabled) {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 16px rgba(102, 126, 234, 0.4);
-}
-
-.send-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-  transform: none;
-}
-
-/* 右侧讲解面板 - 虚拟讲师 */
-.explanation-panel {
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 18px;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.explanation-content {
-  flex: 1;
-  padding: 24px;
-}
-
-/* 虚拟讲师区域 */
-.avatar-section {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding-bottom: 20px;
-  border-bottom: 1px solid #e5e7eb;
-  margin-bottom: 20px;
-  flex-wrap: wrap;
-  gap: 16px;
-}
-
-.digital-avatar {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.avatar-container {
-  position: relative;
-  width: 120px;
-  height: 120px;
-  border-radius: 50%;
-  overflow: visible;
-}
-
-.teacher-image-wrapper {
-  position: relative;
-  width: 120px;
-  height: 120px;
-  border-radius: 50%;
-  overflow: hidden;
-  border: 3px solid #e5e7eb;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
-}
-
-.teacher-image {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-  transition: transform 0.3s ease;
-}
-
-.teacher-image.speaking {
-  transform: scale(1.02);
-}
-
-.mouth-canvas {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 120px;
-  height: 120px;
-  pointer-events: none;
-  border-radius: 50%;
-}
-
-.avatar-wave {
-  position: absolute;
-  inset: -6px;
-  border-radius: 50%;
-  border: 3px solid #667eea;
-  animation: wave 1.5s ease-out infinite;
-}
-
-@keyframes wave {
-  0% {
-    transform: scale(1);
-    opacity: 0.8;
-  }
-  100% {
-    transform: scale(1.3);
-    opacity: 0;
-  }
-}
-
-.avatar-status {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.status-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #9ca3af;
-  display: inline-block;
-}
-
-.status-dot.active {
-  background: #10b981;
-  animation: pulse 1s infinite;
-}
-
-@keyframes pulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.6;
-    transform: scale(0.9);
-  }
-}
-
-.avatar-status span:last-child {
-  font-size: 13px;
-  color: #6b7280;
-  font-weight: 500;
-}
-
-.voice-control {
-  display: flex;
-  align-items: center;
-}
-
-.voice-btn {
-  padding: 8px 18px;
-  border: 1px solid #e5e7eb;
-  border-radius: 20px;
-  background: #f9fafb;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.voice-btn:hover {
-  background: #f1f5f9;
-  border-color: #667eea;
-}
-
-/* 讲解内容区域 */
-.explanation-text {
-  min-height: 380px;
-}
-
-.empty-explanation {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 50px 20px;
-}
-
-.empty-icon {
-  width: 80px;
-  height: 80px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 32px;
-  font-weight: 800;
-  color: #ffffff;
-  margin-bottom: 20px;
-  box-shadow: 0 8px 24px rgba(102, 126, 234, 0.3);
-}
-
-.empty-explanation h4 {
-  margin: 0 0 10px;
-  font-size: 20px;
-  color: #111827;
-}
-
-.empty-explanation p {
-  margin: 0 0 20px;
-  color: #6b7280;
-}
-
-.example-questions {
-  margin-top: 16px;
-}
-
-.example-questions p {
-  margin-bottom: 10px;
-  font-size: 13px;
-  color: #6b7280;
-}
-
-.example-questions button {
-  margin: 4px;
-  padding: 8px 18px;
-  border: 1px solid #e5e7eb;
-  border-radius: 20px;
-  background: #f9fafb;
-  cursor: pointer;
-  font-size: 13px;
-  transition: all 0.2s ease;
-  font-weight: 500;
-}
-
-.example-questions button:hover {
-  background: #111827;
-  color: #ffffff;
-  border-color: #111827;
-  transform: translateY(-1px);
-}
-
-.explanation-wrapper {
-  animation: fadeIn 0.4s ease;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.explanation-header {
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.question-badge {
-  display: inline-block;
-  padding: 4px 12px;
-  background: #f3f4f6;
-  border-radius: 12px;
-  font-size: 11px;
-  font-weight: 700;
-  color: #6b7280;
-  margin-bottom: 8px;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.current-question {
-  font-size: 18px;
-  font-weight: 800;
-  color: #111827;
-  line-height: 1.4;
-}
-
-.explanation-body {
-  max-height: 350px;
-  overflow-y: auto;
-  padding-right: 8px;
-}
-
-.explanation-body::-webkit-scrollbar {
-  width: 4px;
-}
-
-.explanation-body::-webkit-scrollbar-track {
-  background: #f1f1f1;
-  border-radius: 10px;
-}
-
-.explanation-body::-webkit-scrollbar-thumb {
-  background: #c4c4c4;
-  border-radius: 10px;
-}
-
-/* Markdown 样式 */
-.explanation-markdown {
-  line-height: 1.8;
-  color: #1f2937;
-  font-size: 14px;
-}
-
-.explanation-markdown h1 {
-  font-size: 24px;
-  margin: 20px 0 12px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid #e5e7eb;
-  color: #111827;
-}
-
-.explanation-markdown h2 {
-  font-size: 20px;
-  margin: 18px 0 10px;
-  color: #111827;
-}
-
-.explanation-markdown h3 {
-  font-size: 18px;
-  margin: 14px 0 8px;
-  color: #111827;
-}
-
-.explanation-markdown p {
-  margin: 12px 0;
-}
-
-.explanation-markdown ul,
-.explanation-markdown ol {
-  margin: 12px 0;
-  padding-left: 28px;
-}
-
-.explanation-markdown li {
-  margin: 6px 0;
-}
-
-.explanation-markdown code {
-  background: #f3f4f6;
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-family: 'Courier New', monospace;
-  font-size: 0.9em;
-}
-
-.explanation-markdown pre {
-  background: #1f2937;
-  color: #f3f4f6;
-  padding: 16px;
-  border-radius: 12px;
-  overflow-x: auto;
-  margin: 16px 0;
-}
-
-.explanation-markdown pre code {
-  background: transparent;
-  padding: 0;
-  color: inherit;
-}
-
-.explanation-markdown blockquote {
-  border-left: 4px solid #667eea;
-  margin: 16px 0;
-  padding: 8px 0 8px 20px;
-  color: #6b7280;
-  font-style: italic;
-}
-
-.explanation-markdown table {
-  border-collapse: collapse;
-  width: 100%;
-  margin: 16px 0;
-}
-
-.explanation-markdown th,
-.explanation-markdown td {
-  border: 1px solid #e5e7eb;
-  padding: 10px 12px;
-  text-align: left;
-}
-
-.explanation-markdown th {
-  background: #f9fafb;
-  font-weight: 700;
-}
-
-.explanation-actions {
-  display: flex;
-  gap: 12px;
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid #e5e7eb;
-  flex-wrap: wrap;
-}
-
-.action-btn {
-  padding: 8px 18px;
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
-  background: #f9fafb;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  transition: all 0.2s ease;
-  color: #111827;
-}
-
-.action-btn:hover {
-  background: #f1f5f9;
-  transform: translateY(-2px);
-  border-color: #667eea;
-}
-
-/* 响应式 */
-@media (max-width: 1100px) {
-  .tutor-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .chat-messages {
-    max-height: 350px;
-  }
-
-  .explanation-body {
-    max-height: 300px;
-  }
-}
-
-@media (max-width: 720px) {
-  .tutor-page {
-    padding: 16px;
-  }
-
-  .section-head {
-    padding: 50px 16px 18px;
-    border-radius: 14px;
-  }
-
-  .section-head h1 {
-    font-size: 22px;
-  }
-
-  .page-back-link {
-    left: 14px;
-    top: 14px;
-    padding: 6px 14px;
-    font-size: 12px;
-  }
-
-  .qa-panel,
-  .explanation-panel {
-    border-radius: 14px;
-  }
-
-  .panel-header {
-    padding: 14px 18px;
-  }
-
-  .panel-header h3 {
-    font-size: 17px;
-  }
-
-  .chat-container {
-    padding: 14px;
-  }
-
-  .explanation-content {
-    padding: 16px;
-  }
-
-  .avatar-container {
-    width: 80px;
-    height: 80px;
-  }
-
-  .teacher-image-wrapper {
-    width: 80px;
-    height: 80px;
-  }
-
-  .mouth-canvas {
-    width: 80px;
-    height: 80px;
-  }
-
-  .avatar-section {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  .input-actions {
-    flex-direction: column;
-  }
-
-  .prompt-suggestions {
-    width: 100%;
-    justify-content: center;
-  }
-
-  .send-btn {
-    width: 100%;
-  }
-
-  .current-question {
-    font-size: 15px;
-  }
-
-  .explanation-actions {
-    flex-direction: column;
-  }
-
-  .action-btn {
-    width: 100%;
-    text-align: center;
-  }
-}
-
-/* ?????????????????? */
-
-.avatar-circle {
-  position: relative;
-  width: 80px;
-  height: 80px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 8px 24px rgba(102, 126, 234, 0.3);
-}
-
-.avatar-emoji {
-  font-size: 20px;
-  font-weight: 800;
-  color: #111827;
-}
-
-.visual-aid {
-  margin: 22px 0 4px;
-  padding: 16px;
-  border: 1px solid #dbeafe;
-  border-radius: 16px;
-  background: linear-gradient(135deg, #eff6ff, #ecfeff);
-}
-
-.visual-aid h4 {
-  margin: 0 0 14px;
-  color: #0f172a;
-}
-
-.visual-flow {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.visual-node {
-  flex: 1;
-  min-width: 0;
-  padding: 12px;
-  border-radius: 12px;
-  background: #ffffff;
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
-}
-
-.visual-node span {
-  display: block;
-  color: #0891b2;
-  font-size: 11px;
-  font-weight: 800;
-}
-
-.visual-node strong {
-  display: block;
-  margin: 5px 0;
-  color: #0f172a;
-  font-size: 13px;
-}
-
-.visual-node p {
-  margin: 0;
-  color: #475569;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.visual-arrow {
-  align-self: center;
-  color: #0891b2;
-  font-weight: 900;
-}
-
-@media (max-width: 760px) {
-  .visual-flow {
-    flex-direction: column;
-  }
-
-  .visual-arrow {
-    transform: rotate(90deg);
-  }
-}
-
-@media (max-width: 720px) {
-
-  .avatar-circle {
-    width: 60px;
-    height: 60px;
-  }
-
-  .avatar-emoji {
-    font-size: 32px;
-  }
-}
-
-.evidence-panel {
-  margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid #e4e7ec;
-}
-
-.evidence-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-}
-
-.evidence-heading span {
-  display: block;
-  margin-bottom: 3px;
-  color: #6941c6;
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-}
-
-.evidence-heading h4 {
-  margin: 0;
-  color: #101828;
-  font-size: 17px;
-}
-
-.evidence-heading em {
-  color: #667085;
-  font-size: 12px;
-  font-style: normal;
-}
-
-.evidence-card {
-  display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: start;
-  padding: 14px;
-  margin-top: 9px;
-  background: #f8f9fc;
-  border: 1px solid #e4e7ec;
-  border-radius: 14px;
-}
-
-.evidence-index {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  color: #fff;
-  font-size: 11px;
-  font-weight: 800;
-  background: #6941c6;
-  border-radius: 9px;
-  place-items: center;
-}
-
-.evidence-copy strong {
-  display: block;
-  color: #101828;
-  font-size: 13px;
-}
-
-.evidence-copy p {
-  margin: 6px 0;
-  color: #475467;
-  font-size: 12px;
-  line-height: 1.65;
-}
-
-.evidence-meta {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-  color: #667085;
-  font-size: 11px;
-}
-
-.evidence-meta span + span::before {
-  margin-right: 8px;
-  content: '·';
-}
-
-.evidence-link {
-  padding: 6px 9px;
-  color: #6941c6;
-  font-size: 11px;
-  font-weight: 700;
-  text-decoration: none;
-  white-space: nowrap;
-  background: #f0ebff;
-  border-radius: 8px;
-}
-
-@media (max-width: 600px) {
-  .evidence-card {
-    grid-template-columns: 32px minmax(0, 1fr);
-  }
-
-  .evidence-link {
-    grid-column: 2;
-    justify-self: start;
-  }
-}
-/* Unified product visual language */
-.tutor-page { background: transparent; color: var(--text-primary); }
-.tutor-shell, .sidebar, .chat-panel, .explanation-panel { border-color: var(--border-default); border-radius: 20px; box-shadow: var(--shadow-md); }
-.send-button, .primary-button { background: var(--accent-primary); }
-.message.user .message-bubble { background: var(--accent-primary); }
-.message.assistant .message-bubble { border-color: var(--border-default); background: #f7f8fc; color: var(--text-primary); }
-
-/* Focused tutoring workspace with the composer visible on first load. */
-.tutor-page { padding: 28px 24px 72px; }
-.tutor-shell { width: min(100%, 1180px); max-width: none; }
-.hero-head { margin-bottom: 18px; padding: 28px 34px; text-align: left; }
-.hero-head h1 { max-width: none; margin: 5px 0 8px; font-size: 30px; }
-.hero-head .eyebrow, .hero-head .section-desc { max-width: 800px; margin-left: 0; margin-right: 0; }
-.hero-head .section-desc { font-size: 14px; line-height: 1.7; }
-.tutor-layout { grid-template-columns: minmax(0, 1.35fr) minmax(340px, .85fr); gap: 16px; }
-.qa-panel, .explanation-panel { min-height: 660px; }
-.chat-container { padding: 18px; }
-.chat-messages {
-  flex: 0 0 auto;
-  min-height: 140px;
-  height: clamp(140px, calc(100vh - 610px), 340px);
-  max-height: 340px;
-}
-.explanation-content { padding: 20px; }
-.avatar-section { padding-bottom: 15px; margin-bottom: 15px; }
-.avatar-circle { width: 62px; height: 62px; }
-.avatar-emoji { font-size: 20px; }
-.message-item.user .message-bubble { background: var(--accent-primary); border-color: var(--accent-primary); }
-.send-btn { background: var(--accent-primary); }
-
-@media (max-width: 920px) {
-  .tutor-layout { grid-template-columns: 1fr; }
-  .qa-panel, .explanation-panel { min-height: auto; }
-}
-@media (max-width: 600px) {
-  .tutor-page { padding: 18px 14px 48px; }
-  .hero-head { padding: 24px 20px; }
-  .hero-head h1 { font-size: 25px; }
-  .chat-messages { min-height: 420px; }
-}
-</style>
+<style scoped src="../styles/study-workspace.css"></style>

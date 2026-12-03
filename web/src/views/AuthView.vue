@@ -1,519 +1,195 @@
 <template>
-  <div class="auth-page">
-    <RouterLink class="ui-back-link auth-back-link" to="/">← 返回首页</RouterLink>
-
-    <section class="auth-card" :class="{ 'is-register': isRegister }">
-      <div class="forms-layer">
-        <div class="form-side form-left">
-          <form class="form-box" @submit.prevent="handleLogin">
-            <h1>登录</h1>
-
-            <div class="input-group">
-              <input
-                v-model.trim="loginForm.email"
-                type="email"
-                placeholder="请输入邮箱"
-              />
-              <input
-                v-model="loginForm.password"
-                type="password"
-                placeholder="请输入密码"
-              />
-            </div>
-
-            <p v-if="loginError" class="feedback error-text">{{ loginError }}</p>
-            <p v-if="loginSuccess" class="feedback success-text">{{ loginSuccess }}</p>
-
-            <button class="submit-button" type="submit" :disabled="loginLoading">
-              {{ loginLoading ? '登录中...' : '登录' }}
-            </button>
-          </form>
-        </div>
-
-        <div class="form-side form-right">
-          <form class="form-box" @submit.prevent="handleRegister">
-            <h1>注册</h1>
-
-            <div class="input-group">
-              <input
-                v-model.trim="registerForm.username"
-                type="text"
-                placeholder="请输入用户名"
-              />
-              <input
-                v-model.trim="registerForm.email"
-                type="email"
-                placeholder="请输入邮箱"
-              />
-              <input
-                v-model="registerForm.password"
-                type="password"
-                placeholder="请输入密码"
-              />
-            </div>
-
-            <p v-if="registerError" class="feedback error-text">{{ registerError }}</p>
-            <p v-if="registerSuccess" class="feedback success-text">
-              {{ registerSuccess }}
-            </p>
-
-            <button class="submit-button" type="submit" :disabled="registerLoading">
-              {{ registerLoading ? '注册中...' : '注册' }}
-            </button>
-          </form>
-        </div>
+  <main class="auth-layout">
+    <section class="auth-cover">
+      <RouterLink to="/" aria-label="LearnPilot 首页"><BrandMark /></RouterLink>
+      <div>
+        <BookOpenText :size="30" />
+        <h2>个人学习工作台</h2>
+        <p>把课程、练习和每一次新的理解留在自己的学习档案中。</p>
       </div>
-
-      <div class="slide-panel">
-        <div class="slide-bg"></div>
-
-        <div class="slide-content register-hint">
-          <h2>还没有账号？</h2>
-          <p>创建账号，开启专属知识协作体验。</p>
-          <button class="switch-button" type="button" @click="switchToRegister">
-            去注册
+      <RouterLink class="back" to="/">返回学习工作台</RouterLink>
+    </section>
+    <section class="auth-form">
+      <div>
+        <h1>{{ signup ? '创建学习账号' : '欢迎回来' }}</h1>
+        <p>{{ signup ? '保存学习路径、课程问答和测评记录。' : '登录后，继续你的学习路径。' }}</p>
+        <p v-if="signup && !platform.allowRegister" role="status">
+          管理员已暂停新账户注册，已有账号可继续登录。
+        </p>
+        <form v-else @submit.prevent="submit">
+          <label v-if="signup">
+            用户名
+            <input v-model.trim="form.username" required maxlength="64" autocomplete="username" />
+          </label>
+          <label>
+            邮箱
+            <input v-model.trim="form.email" required type="email" autocomplete="email" />
+          </label>
+          <label>
+            密码
+            <input
+              v-model="form.password"
+              required
+              :minlength="signup ? 8 : 1"
+              type="password"
+              :autocomplete="signup ? 'new-password' : 'current-password'"
+            />
+            <small v-if="signup">至少 8 个字符</small>
+          </label>
+          <p v-if="message" class="error" role="alert">{{ message }}</p>
+          <button class="ui-btn-primary" :disabled="busy">
+            {{ busy ? '正在提交…' : signup ? '注册并开始学习' : '登录' }}
           </button>
-        </div>
-
-        <div class="slide-content login-hint">
-          <h2>已有账号？</h2>
-          <p>登录账号，继续进入你的个人空间。</p>
-          <button class="switch-button" type="button" @click="switchToLogin">
-            去登录
-          </button>
-        </div>
+        </form>
+        <p class="switch" v-if="signup || platform.allowRegister">
+          {{ signup ? '已有账号？' : '还没有账号？' }}
+          <RouterLink :to="{ name: signup ? 'login' : 'register', query: route.query }">
+            {{ signup ? '去登录' : '创建账号' }}
+          </RouterLink>
+        </p>
       </div>
     </section>
-  </div>
+  </main>
 </template>
-
 <script setup>
-import { reactive, ref, watch, nextTick } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { BookOpenText } from 'lucide-vue-next'
+import BrandMark from '../components/BrandMark.vue'
+import { platform } from '../stores/platform'
 import { login, register } from '../api/auth'
-
-const route = useRoute()
-const router = useRouter()
-
-const isRegister = ref(route.path.includes('register'))
-
-const loginForm = reactive({
-  email: '',
-  password: '',
+const route = useRoute(),
+  router = useRouter()
+const signup = computed(() => route.name === 'register')
+const message = ref(''),
+  busy = ref(false)
+const form = reactive({ username: '', email: '', password: '' })
+watch(signup, () => {
+  message.value = ''
+  form.password = ''
 })
-
-const registerForm = reactive({
-  username: '',
-  email: '',
-  password: '',
-})
-
-const loginLoading = ref(false)
-const registerLoading = ref(false)
-
-const loginError = ref('')
-const registerError = ref('')
-const loginSuccess = ref('')
-const registerSuccess = ref('')
-
-watch(
-  () => route.path,
-  (path) => {
-    isRegister.value = path.includes('register')
-    clearMessage()
-  },
-)
-
-function validateEmail(email) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-}
-
-function clearMessage() {
-  loginError.value = ''
-  registerError.value = ''
-  loginSuccess.value = ''
-  registerSuccess.value = ''
-}
-
-function resetLoginForm() {
-  loginForm.email = ''
-  loginForm.password = ''
-}
-
-function resetRegisterForm() {
-  registerForm.username = ''
-  registerForm.email = ''
-  registerForm.password = ''
-}
-
-function switchToRegister() {
-  clearMessage()
-  isRegister.value = true
-  router.push('/register')
-}
-
-function switchToLogin() {
-  clearMessage()
-  isRegister.value = false
-  router.push('/login')
-}
-
-function validateLoginForm() {
-  if (!loginForm.email) return '请输入邮箱'
-  if (!validateEmail(loginForm.email)) return '邮箱格式不正确'
-  if (!loginForm.password) return '请输入密码'
-  if (loginForm.password.length < 6) return '密码错误'
-  return ''
-}
-
-function validateRegisterForm() {
-  if (!registerForm.username) return '请输入用户名'
-  if (registerForm.username.length < 2) return '用户名至少需要2位'
-  if (!registerForm.email) return '请输入邮箱'
-  if (!validateEmail(registerForm.email)) return '邮箱格式不正确'
-  if (!registerForm.password) return '请输入密码'
-  if (registerForm.password.length < 6) return '密码至少需要6位'
-  return ''
-}
-
-async function handleLogin() {
-  loginError.value = ''
-  loginSuccess.value = ''
-
-  const error = validateLoginForm()
-  if (error) {
-    loginError.value = error
-    return
-  }
-
-  loginLoading.value = true
-
+async function submit() {
+  if (busy.value) return
+  busy.value = true
+  message.value = ''
   try {
-    await login({
-      email: loginForm.email,
-      password: loginForm.password,
-    })
-
-    await nextTick()
-
-    loginSuccess.value = '登录成功'
-    resetLoginForm()
-
-    const redirect = route.query.redirect
-    router.push(typeof redirect === 'string' && redirect ? redirect : '/')
+    const result = signup.value ? await register(form) : await login(form)
+    if (!result.access_token) {
+      await router.replace({ name: 'login', query: route.query })
+      return
+    }
+    const target = route.query.redirect
+    const safe =
+      typeof target === 'string' &&
+      target.startsWith('/') &&
+      !target.startsWith('//') &&
+      !target.includes('\\')
+    await router.replace(safe ? target : '/')
   } catch (err) {
-    console.error('Login error:', err)
-    loginError.value = err?.message || '登录失败，请检查邮箱或密码'
+    message.value = err.message || '提交失败，请重试。'
   } finally {
-    loginLoading.value = false
-  }
-}
-
-async function handleRegister() {
-  registerError.value = ''
-  registerSuccess.value = ''
-
-  const error = validateRegisterForm()
-  if (error) {
-    registerError.value = error
-    return
-  }
-
-  registerLoading.value = true
-
-  try {
-    await register({
-      username: registerForm.username,
-      email: registerForm.email,
-      password: registerForm.password,
-    })
-
-    registerSuccess.value = '注册成功，请登录'
-    resetRegisterForm()
-
-    setTimeout(() => {
-      switchToLogin()
-    }, 800)
-  } catch (err) {
-    registerError.value = err?.message || '注册失败，请稍后重试'
-  } finally {
-    registerLoading.value = false
+    busy.value = false
   }
 }
 </script>
-
 <style scoped>
-.auth-page {
-  min-height: 100vh;
+.auth-layout {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: 0.9fr 1fr;
+}
+.auth-cover {
+  padding: clamp(25px, 5vw, 80px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: radial-gradient(ellipse at 90% 60%, #285d4c, transparent 60%), var(--forest);
+  color: #fafaf1;
+}
+.auth-cover a {
+  text-decoration: none;
+}
+.auth-cover :deep(.brand-lockup) {
+  color: white;
+}
+.auth-cover :deep(.brand-symbol) {
+  background: #204e41;
+}
+.auth-cover h2 {
+  margin: 20px 0;
+  font: 600 clamp(2.5rem, 5vw, 5rem)/1.2 var(--font-editorial);
+}
+.auth-cover p {
+  max-width: 24em;
+  color: #cee1d4;
+}
+.auth-cover .back {
+  font-size: 0.9rem;
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.auth-form {
+  display: grid;
+  place-items: center;
+  background: #fafbf7;
   padding: 32px 24px;
-  background:
-    radial-gradient(circle at 12% 12%, rgba(99, 91, 255, .16), transparent 28%),
-    radial-gradient(circle at 88% 82%, rgba(47, 128, 237, .13), transparent 30%),
-    #f5f7fb;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
 }
-
-.auth-back-link {
-  width: min(100%, 960px);
-  margin-bottom: 14px;
-  padding: 8px 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+.auth-form > div {
+  width: min(100%, 390px);
 }
-
-.auth-back-link:hover {
-  border-color: transparent;
-  background: transparent;
+h1 {
+  font-size: 2.2rem;
+  margin: 0;
 }
-
-.auth-card {
-  position: relative;
-  width: min(100%, 960px);
-  height: 560px;
-  overflow: hidden;
-  border: 1px solid rgba(255,255,255,.8);
-  border-radius: 28px;
-  background: #ffffff;
-  box-shadow: 0 30px 80px rgba(31, 42, 68, 0.16);
+.auth-form p,
+small {
+  color: var(--text-secondary);
 }
-
-.forms-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-}
-
-.form-side {
-  position: absolute;
-  top: 0;
-  width: 50%;
-  height: 100%;
-  background: rgba(255,255,255,.96);
-}
-
-.form-left {
-  left: 0;
-}
-
-.form-right {
-  right: 0;
-}
-
-.form-box {
-  width: 100%;
-  height: 100%;
-  padding: 70px 64px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-}
-
-.form-box h1 {
-  margin: 0 0 36px;
-  color: var(--text-primary);
-  font-size: 36px;
-  font-weight: 780;
-}
-
-.input-group {
-  width: 100%;
+form {
   display: grid;
   gap: 18px;
+  margin: 26px 0;
 }
-
-.input-group input {
+label {
+  display: grid;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+input {
   width: 100%;
-  height: 54px;
-  padding: 0 18px;
-  border: 1px solid var(--border-default);
-  outline: none;
-  background: #f8f9fc;
-  color: #333333;
-  font-size: 15px;
-  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: white;
+  padding: 10px 12px;
 }
-
-.input-group input::placeholder {
-  color: #9ca3af;
+small {
+  font-weight: 400;
 }
-
-.input-group input:focus {
-  border-color: var(--accent-primary);
-  background: #fff;
-  box-shadow: 0 0 0 4px rgba(99, 91, 255, 0.12);
-}
-
-.feedback {
-  width: 100%;
-  margin: 16px 0 0;
-  font-size: 14px;
-  text-align: left;
-}
-
-.error-text {
-  color: #d14343;
-}
-
-.success-text {
-  color: #12805c;
-}
-
-.submit-button,
-.switch-button {
-  min-width: 210px;
-  height: 50px;
-  margin-top: 34px;
-  border: none;
-  border-radius: 12px;
-  background: linear-gradient(135deg, var(--accent-primary), #4941c8);
-  color: #ffffff;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  cursor: pointer;
-  transition:
-    transform 0.25s ease,
-    box-shadow 0.25s ease;
-}
-
-.submit-button:hover,
-.switch-button:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 14px 30px rgba(99, 91, 255, 0.26);
-}
-
-.submit-button:disabled {
-  opacity: 0.7;
-  cursor: not-allowed;
-}
-
-.slide-panel {
-  position: absolute;
-  top: 0;
-  right: 0;
-  z-index: 20;
-  width: 50%;
-  height: 100%;
-  overflow: hidden;
-  background: #23213f;
-  transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.auth-card.is-register .slide-panel {
-  transform: translateX(-100%);
-}
-
-.slide-bg {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 25% 20%, rgba(255,255,255,.18), transparent 28%),
-    linear-gradient(145deg, #242042 0%, #4941c8 62%, #635bff 100%);
-}
-
-.slide-content {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  padding: 48px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  color: #ffffff;
-  transition:
-    opacity 0.45s ease,
-    transform 0.55s ease;
-}
-
-.slide-content h2 {
-  margin: 0 0 18px;
-  font-size: 36px;
-  font-weight: 760;
-}
-
-.slide-content p {
-  max-width: 280px;
+form .error {
+  color: var(--danger);
   margin: 0;
-  color: rgba(255, 255, 255, 0.92);
-  font-size: 15px;
-  line-height: 1.8;
 }
-
-.register-hint {
-  opacity: 1;
-  transform: translateX(0);
-  pointer-events: auto;
+.switch a {
+  color: var(--accent-primary);
+  font-weight: 650;
 }
-
-.login-hint {
-  opacity: 0;
-  transform: translateX(-40px);
-  pointer-events: none;
-}
-
-.auth-card.is-register .register-hint {
-  opacity: 0;
-  transform: translateX(40px);
-  pointer-events: none;
-}
-
-.auth-card.is-register .login-hint {
-  opacity: 1;
-  transform: translateX(0);
-  pointer-events: auto;
-}
-
-@media (max-width: 860px) {
-  .auth-card {
-    height: auto;
-    min-height: 620px;
+@media (max-width: 700px) {
+  .auth-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
   }
-
-  .forms-layer {
-    position: relative;
+  .auth-cover {
+    padding: 18px 24px;
+    flex-direction: row;
+    align-items: center;
   }
-
-  .form-side {
-    position: relative;
-    width: 100%;
-    height: auto;
-  }
-
-  .form-box {
-    min-height: 430px;
-    padding: 42px 24px;
-  }
-
-  .form-right {
+  .auth-cover > div {
     display: none;
   }
-
-  .auth-card.is-register .form-left {
-    display: none;
-  }
-
-  .auth-card.is-register .form-right {
-    display: block;
-  }
-
-  .slide-panel {
-    position: relative;
-    right: auto;
-    width: 100%;
-    height: 240px;
-    transform: none !important;
-  }
-
-  .slide-content h2 {
-    font-size: 28px;
+  .auth-form {
+    align-items: start;
+    padding-top: 48px;
   }
 }
 </style>

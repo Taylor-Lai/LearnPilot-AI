@@ -20,7 +20,7 @@ from backend.app.core.database import (
     ensure_user_columns,
 )
 from backend.app.models import Course, CourseResource, KnowledgePoint, ResourceCenter, User
-from backend.app.services.course_catalog import seed_ai_course
+from backend.app.services.course_catalog import seed_bundled_courses
 from backend.app.services.course_materials import course_materials_available, ingest_ai_for_beginners
 
 COURSES = [
@@ -285,7 +285,8 @@ def init_demo_data() -> None:
         for resource in RESOURCE_CENTER_ITEMS:
             upsert_resource_center_item(session, resource)
 
-        catalog_result = seed_ai_course(session)
+        seeded = seed_bundled_courses(session)
+        catalog_result = seeded["ai-foundations"]
         materials_result = (
             ingest_ai_for_beginners(session, int(catalog_result["course_id"]))
             if course_materials_available()

@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS ml_profile_answer (
   answer TEXT NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_ml_profile_answer_user FOREIGN KEY (user_id) REFERENCES `user`(id),
+  UNIQUE INDEX uq_ml_profile_answer (user_id, session_id, question_id),
   INDEX idx_ml_profile_answer_session (session_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -276,6 +277,23 @@ CREATE TABLE IF NOT EXISTS chat_message (
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_chat_user FOREIGN KEY (user_id) REFERENCES `user`(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS tutor_turn (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  user_id INT NOT NULL,
+  course_id INT,
+  question_message_id INT UNIQUE,
+  answer_message_id INT UNIQUE,
+  answer_metadata JSON,
+  reset_token VARCHAR(32),
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX ix_tutor_scope (user_id, course_id, id),
+  FOREIGN KEY (user_id) REFERENCES `user`(id),
+  FOREIGN KEY (course_id) REFERENCES course(id),
+  FOREIGN KEY (question_message_id) REFERENCES chat_message(id),
+  FOREIGN KEY (answer_message_id) REFERENCES chat_message(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS import_job (

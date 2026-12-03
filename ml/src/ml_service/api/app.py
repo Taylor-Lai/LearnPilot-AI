@@ -97,6 +97,10 @@ def diagnose_assessment(request: AssessmentDiagnoseRequest) -> dict:
 
 @app.post("/recommend")
 def recommend(request: RecommendRequest) -> dict:
+    return _run_recommend_request(request)
+
+
+def _run_recommend_request(request: RecommendRequest, path_only: bool = False) -> dict:
     active_pipeline = _pipeline_for_request(request.resources, request.knowledge_graph)
     return active_pipeline.run_learning_loop(
         student_id=request.student.student_id,
@@ -106,18 +110,13 @@ def recommend(request: RecommendRequest) -> dict:
         preferred_styles=request.student.preferred_styles,
         previous_mastery=request.student.previous_mastery,
         top_k=request.top_k,
+        path_only=path_only,
     )
 
 
 @app.post("/path")
 def path(request: RecommendRequest) -> dict:
-    result = recommend(request)
-    return {
-        "profile": result["profile"],
-        "learning_path": result["learning_path"],
-        "knowledge_graph": result["knowledge_graph"],
-        "agent_traces": [trace for trace in result["agent_traces"] if trace["agent"] == "规划 Agent"],
-    }
+    return _run_recommend_request(request, path_only=True)
 
 
 @app.post("/generate")
@@ -145,6 +144,7 @@ def feedback(request: FeedbackRequest) -> dict:
         student_id=request.student.student_id,
         diagnostics=request.student.diagnostics,
         feedback_events=_events_from_dicts(request.feedback_events, request.student.student_id),
+        path_only=request.path_only,
         goals=_student_goals(request.student, request.course_context),
         preferred_styles=request.student.preferred_styles,
         previous_mastery=request.student.previous_mastery,
@@ -206,11 +206,11 @@ def _pipeline_for_request(
     resources: list[ResourceRequest] | None,
     knowledge_graph: list[KnowledgeNodeRequest] | None,
 ) -> LearningMLPipeline:
-    if not resources and not knowledge_graph:
+    if resources is None and knowledge_graph is None:
         return pipeline
     return LearningMLPipeline(
-        resources=_resources_from_request(resources) if resources else None,
-        knowledge_graph=_knowledge_graph_from_request(knowledge_graph) if knowledge_graph else None,
+        resources=_resources_from_request(resources) if resources is not None else None,
+        knowledge_graph=_knowledge_graph_from_request(knowledge_graph) if knowledge_graph is not None else None,
     )
 
 

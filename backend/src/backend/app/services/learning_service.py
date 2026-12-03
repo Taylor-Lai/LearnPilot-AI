@@ -1,6 +1,8 @@
 import re
 from typing import Any
 
+from fastapi import HTTPException
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.app.adapters.ml_adapter import MLAdapter
@@ -13,7 +15,6 @@ from backend.app.agents.retriever_agent import RetrieverAgent
 from backend.app.agents.review_agent import ReviewAgent
 from backend.app.agents.tutor_agent import TutorAgent
 from backend.app.models import (
-    ChatMessage,
     CourseResource,
     EvaluationResult,
     FeedbackEvent,
@@ -27,6 +28,11 @@ from backend.app.models import (
     StudentProfile,
     StudentWeakness,
 )
+from backend.app.services import tutor_history
+from backend.app.services.assessment import pending_nodes, suggested_steps
+from backend.app.services.course_materials import chunk_source_start
+from backend.app.services.publication_visibility import current_points, current_questions
+from backend.app.services.tutor_search import evidence_terms
 
 
 class LearningService:
@@ -375,7 +381,8 @@ class LearningService:
             db_profile.preference = profile.get("preference")
             db_profile.cognitive_style = profile.get("cognitive_style")
             db_profile.knowledge_level = profile.get("knowledge_level")
-            db_profile.mastery = profile.get("mastery") if isinstance(profile.get("mastery"), dict) else None
+            if isinstance(profile.get("mastery"), dict):
+                db_profile.mastery = {**(db_profile.mastery or {}), **profile["mastery"]}
             db_profile.weak_points_json = weak_points
             db_profile.engagement_score = profile.get("engagement_score")
             db_profile.forgetting_risk = profile.get("forgetting_risk")
@@ -622,33 +629,55 @@ class LearningService:
             db.rollback()
             raise
 
-    def ask_tutor(self, db: Session, user_id: int, question: str, profile: dict | None, history: list[str]) -> dict:
-        try:
-            user_message = ChatMessage(user_id=user_id, role="user", content=question, agent_name="TutorAgent")
-            db.add(user_message)
-            db.flush()
+    def tutor_evidence(
+        self, db: Session, question: str, history: list[str], course_id: int | None, resource_id: int | None = None
+    ) -> list[dict]:
+        evidence = self._retrieve_tutor_evidence(db, question, limit=3, course_id=course_id, resource_id=resource_id)
+        if resource_id is not None:
+            return evidence
+        if not evidence and re.search(r"刚才|上面|上述|这个|举.*例|再解释|继续|这里", question):
+            previous = next((line for line in reversed(history or []) if line.startswith(("学生：", "用户："))), "")
+            if previous:
+                evidence = self._retrieve_tutor_evidence(db, previous, limit=3, course_id=course_id)
+        return evidence
 
-            evidence = self._retrieve_tutor_evidence(db, question, limit=3)
-            answer = self.tutor_agent.run(question, profile, list(history or []), evidence)
-            if evidence:
-                answer["evidence"] = evidence
-            answer["grounded"] = bool(evidence)
+    def complete_tutor_turn(
+        self,
+        db: Session,
+        user_id: int,
+        question: str,
+        profile: dict | None,
+        evidence: list[dict],
+        answer: dict,
+        course_id: int | None,
+        replace_turn_id: int | None,
+        revision: str,
+    ) -> dict:
+        if not answer.get("refused"):
             answer["visual_aid"] = self._build_tutor_visual_aid(question, profile)
-            assistant_message = ChatMessage(
-                user_id=user_id,
-                role="assistant",
-                content=answer["answer"],
-                agent_name="TutorAgent",
-            )
-            db.add(assistant_message)
-            db.flush()
-            db.commit()
-            db.refresh(user_message)
-            db.refresh(assistant_message)
-            return answer
-        except Exception:
-            db.rollback()
-            raise
+        answer["grounded"] = bool(answer.get("evidence"))
+        return tutor_history.save(db, user_id, course_id, question, answer, replace_turn_id, revision)
+
+    def ask_tutor(
+        self,
+        db: Session,
+        user_id: int,
+        question: str,
+        profile: dict | None,
+        history: list[str],
+        course_id: int | None = None,
+        replace_turn_id: int | None = None,
+        revision: str = "",
+        resource_id: int | None = None,
+    ) -> dict:
+        evidence = self.tutor_evidence(db, question, history, course_id, resource_id)
+        if resource_id is not None and not evidence:
+            raise HTTPException(409, "提问期间这份资料已更新，请打开当前版本后再问")
+        db.rollback()  # Release the read transaction while the provider generates.
+        answer = self.tutor_agent.run(question, profile, list(history or []), evidence)
+        return self.complete_tutor_turn(
+            db, user_id, question, profile, evidence, answer, course_id, replace_turn_id, revision
+        )
 
     def _build_tutor_visual_aid(self, question: str, profile: dict | None) -> dict:
         """Return a presentation-safe concept flow without embedding executable markup."""
@@ -675,34 +704,40 @@ class LearningService:
         completed_resource_count: int,
         study_minutes: int,
         course_id: int | None = None,
-        assessed_knowledge_points: list[str] | None = None,
+        point_scores: dict[str, float] | None = None,
+        assessment: dict | None = None,
     ) -> EvaluationResult:
         try:
             latest_path = db.get(LearningPath, path_id) if path_id else None
-            course_id = latest_path.course_id if latest_path else course_id
-            path_points = self._knowledge_points_from_path(db, path_id)
-            knowledge_points = list(dict.fromkeys([*(assessed_knowledge_points or []), *path_points]))[:8]
+            course_id = (latest_path.course_id if latest_path else None) or course_id
+            knowledge_points = list(point_scores or {}) or self._knowledge_points_from_path(db, path_id)
             score = correct_count / total_count
-            feedback_event = FeedbackEvent(
-                user_id=user_id,
-                course_id=course_id,
-                path_id=path_id,
-                knowledge_points=knowledge_points,
-                score=score,
-                completed=completed_resource_count > 0,
-                dwell_seconds=study_minutes * 60,
-                liked=True if score >= 0.75 else False if score < 0.45 else None,
-                event_metadata={
-                    "correct_count": correct_count,
-                    "total_count": total_count,
-                    "completed_resource_count": completed_resource_count,
-                },
-            )
-            db.add(feedback_event)
+            elapsed = (assessment or {}).get("elapsed_seconds") or study_minutes * 60
+            evidence = [([point], value) for point, value in (point_scores or {}).items()] or [
+                (knowledge_points, score)
+            ]
+            events = [
+                FeedbackEvent(
+                    user_id=user_id,
+                    course_id=course_id,
+                    path_id=path_id,
+                    knowledge_points=points,
+                    score=value,
+                    completed=completed_resource_count > 0,
+                    dwell_seconds=elapsed // len(evidence),
+                    event_metadata={
+                        "correct_count": correct_count,
+                        "total_count": total_count,
+                        "completed_resource_count": completed_resource_count,
+                    },
+                )
+                for points, value in evidence
+            ]
+            db.add_all(events)
             db.flush()
 
             result = self.evaluator_agent.run(correct_count, total_count, completed_resource_count, study_minutes)
-            ml_feedback = self.ml_adapter.feedback_learning(db, user_id, course_id, [feedback_event])
+            ml_feedback = self.ml_adapter.feedback_learning(db, user_id, course_id, events)
             if isinstance(ml_feedback, dict):
                 after = ml_feedback.get("after", {})
                 profile = after.get("profile", {}) if isinstance(after, dict) else {}
@@ -725,7 +760,10 @@ class LearningService:
                 knowledge_points=knowledge_points,
                 profile_update=result["profile_update"],
                 ml_feedback=ml_feedback,
+                point_scores=point_scores or {},
             )
+            if assessment:
+                result["profile_update"]["assessment"] = assessment
             evaluation = EvaluationResult(
                 user_id=user_id,
                 path_id=path_id,
@@ -744,23 +782,24 @@ class LearningService:
                     .first()
                 )
                 knowledge_level = result["profile_update"].get("knowledge_level")
-                if db_profile is not None:
-                    if knowledge_level:
-                        db_profile.knowledge_level = knowledge_level
-                    if isinstance(result["profile_update"].get("mastery"), dict):
-                        db_profile.mastery = result["profile_update"]["mastery"]
-                    if isinstance(result["profile_update"].get("weak_points"), list):
-                        db_profile.weak_points_json = result["profile_update"]["weak_points"]
-                    db_profile.learning_stage = (
-                        result["profile_update"].get("learning_stage") or db_profile.learning_stage
-                    )
-                    db_profile.engagement_score = (
-                        result["profile_update"].get("engagement_score") or db_profile.engagement_score
-                    )
-                    db_profile.forgetting_risk = (
-                        result["profile_update"].get("forgetting_risk") or db_profile.forgetting_risk
-                    )
-                    db.add(db_profile)
+                if db_profile is None:
+                    db_profile = StudentProfile(user_id=user_id, raw_text="")
+                if knowledge_level:
+                    db_profile.knowledge_level = knowledge_level
+                profile_update = result["profile_update"]
+                if isinstance(profile_update.get("mastery"), dict):
+                    db_profile.mastery = {**(db_profile.mastery or {}), **profile_update["mastery"]}
+                if isinstance(profile_update.get("weak_points"), list):
+                    other_weak = [
+                        key
+                        for key, value in (db_profile.mastery or {}).items()
+                        if key not in profile_update.get("mastery", {}) and value < 0.65
+                    ]
+                    db_profile.weak_points_json = [*profile_update["weak_points"], *other_weak]
+                for key in ("learning_stage", "engagement_score", "forgetting_risk"):
+                    if profile_update.get(key) is not None:
+                        setattr(db_profile, key, profile_update[key])
+                db.add(db_profile)
 
             db.commit()
             db.refresh(evaluation)
@@ -779,6 +818,7 @@ class LearningService:
         knowledge_points: list[str],
         profile_update: dict,
         ml_feedback: dict | None,
+        point_scores: dict[str, float],
     ) -> dict:
         before_profile = {}
         if isinstance(ml_feedback, dict):
@@ -787,6 +827,11 @@ class LearningService:
                 before_profile = before["profile"]
 
         before_mastery = before_profile.get("mastery") if isinstance(before_profile.get("mastery"), dict) else {}
+        point_rows = (
+            db.query(KnowledgePoint).filter(KnowledgePoint.course_id == course_id, current_points()).all()
+            if course_id is not None else []
+        )
+        course_points = {point.name for point in point_rows}
         if not before_mastery:
             latest_profile = (
                 db.query(StudentProfile)
@@ -795,7 +840,11 @@ class LearningService:
                 .first()
             )
             if latest_profile is not None and isinstance(latest_profile.mastery, dict):
-                before_mastery = dict(latest_profile.mastery)
+                before_mastery = {
+                    point: value
+                    for point, value in latest_profile.mastery.items()
+                    if course_id is None or point in course_points
+                }
         after_mastery = profile_update.get("mastery") if isinstance(profile_update.get("mastery"), dict) else {}
         if not after_mastery:
             target_points = knowledge_points or list(before_mastery)
@@ -804,11 +853,13 @@ class LearningService:
             after_mastery = dict(before_mastery)
             for point in target_points:
                 previous = float(after_mastery.get(point, 0.5))
-                after_mastery[point] = round(max(0.0, min(1.0, previous * 0.7 + score * 0.3)), 4)
+                after_mastery[point] = round(
+                    max(0.0, min(1.0, previous * 0.7 + point_scores.get(point, score) * 0.3)), 4
+                )
             profile_update["mastery"] = after_mastery
-        weak_points = [str(item) for item in profile_update.get("weak_points") or knowledge_points if item]
-        if not weak_points and after_mastery:
-            weak_points = [point for point, _ in sorted(after_mastery.items(), key=lambda item: item[1])[:3]]
+        weak_points = [
+            point for point, mastery in sorted(after_mastery.items(), key=lambda item: item[1]) if mastery < 0.65
+        ]
         profile_update["weak_points"] = weak_points
         weak_points = list(dict.fromkeys(weak_points))[:6]
 
@@ -825,18 +876,15 @@ class LearningService:
             strategy_label = "进阶拓展"
             reason = f"本次正确率为 {score:.0%}，缩短基础复习并加入综合实践与进阶资源。"
 
-        point_rows = []
-        if course_id is not None:
-            point_rows = db.query(KnowledgePoint).filter(KnowledgePoint.course_id == course_id).all()
         point_by_id = {item.id: item.name for item in point_rows}
-        resource_query = db.query(CourseResource)
-        if course_id is not None:
-            resource_query = resource_query.filter(CourseResource.course_id == course_id)
-        candidates = resource_query.order_by(CourseResource.id.asc()).all()
+        candidates = (
+            db.query(CourseResource).filter_by(course_id=course_id, status="published").all() if course_id else []
+        )
 
         def resource_priority(item: CourseResource) -> tuple[int, int, int]:
-            point_name = point_by_id.get(item.knowledge_point_id, "")
-            weak_match = any(weak in point_name or point_name in weak for weak in weak_points if point_name)
+            names = set((item.resource_metadata or {}).get("knowledge_points") or [])
+            names.add(point_by_id.get(item.knowledge_point_id, ""))
+            weak_match = bool(names.intersection(weak_points or knowledge_points))
             preferred = item.resource_type in {"lecture", "exercise", "code_example", "video", "lab"}
             return (0 if weak_match else 1, 0 if preferred else 1, item.id)
 
@@ -851,43 +899,16 @@ class LearningService:
             recommendations.append(
                 {
                     "resource_id": item.id,
+                    "course_id": course_id,
                     "title": item.title,
                     "resource_type": item.resource_type,
                     "knowledge_point": point_by_id.get(item.knowledge_point_id),
-                    "url": f"/resources/{item.id}/view",
+                    "url": f"/api/v1/courses/{course_id}/resources/{item.id}",
                     "reason": "匹配当前薄弱点" if resource_priority(item)[0] == 0 else "匹配当前学习阶段",
                 }
             )
 
-        existing_nodes = []
-        if path is not None:
-            existing_nodes = (
-                db.query(LearningPathNode)
-                .filter(LearningPathNode.path_id == path.id, LearningPathNode.status != "completed")
-                .order_by(LearningPathNode.step_order.asc())
-                .all()
-            )
-        revised_steps = [
-            {
-                "order": index,
-                "title": title,
-                "action": strategy,
-                "estimated_minutes": 35 if strategy == "remediation" else 25,
-            }
-            for index, title in enumerate(weak_points[:3], start=1)
-        ]
-        for node in existing_nodes:
-            if len(revised_steps) >= 5:
-                break
-            if node.title not in {item["title"] for item in revised_steps}:
-                revised_steps.append(
-                    {
-                        "order": len(revised_steps) + 1,
-                        "title": node.title,
-                        "action": "continue",
-                        "estimated_minutes": node.estimated_minutes,
-                    }
-                )
+        revised_steps = suggested_steps(pending_nodes(db, path), weak_points, strategy) if path else []
 
         shared_points = set(before_mastery) | set(after_mastery)
         mastery_delta = {
@@ -900,6 +921,7 @@ class LearningService:
             "strategy_label": strategy_label,
             "reason": reason,
             "path_id": path.id if path else None,
+            "applied": False,
             "before_mastery": before_mastery,
             "after_mastery": after_mastery,
             "mastery_delta": mastery_delta,
@@ -908,75 +930,100 @@ class LearningService:
             "recommended_resources": recommendations,
         }
 
-    def _retrieve_tutor_evidence(self, db: Session, question: str, limit: int = 3) -> list[dict]:
-        known_terms = (
-            "CNN",
-            "卷积神经网络",
-            "卷积层",
-            "卷积",
-            "池化",
-            "反向传播",
-            "梯度下降",
-            "决策树",
-            "支持向量机",
-            "聚类",
-            "过拟合",
-            "机器学习",
-        )
-        tokens = [term for term in known_terms if term.casefold() in question.casefold()]
-        tokens.extend(token for token in question.replace("？", " ").replace("?", " ").split() if token)
-        chunks = db.query(ResourceChunk).limit(80).all()
-        resources = {
-            resource.id: resource
-            for resource in db.query(CourseResource)
-            .filter(CourseResource.id.in_({chunk.resource_id for chunk in chunks}))
-            .all()
+    @staticmethod
+    def _course_passage(resource: CourseResource, chunk: ResourceChunk | None, tokens: list[str]) -> dict:
+        source = resource.content or ""
+        text = chunk.content if chunk else source
+        start = chunk_source_start(resource, chunk) if chunk else 0
+        offset = 0
+        if len(text) > 1400:
+            hits = (re.search(re.escape(term), text, re.IGNORECASE) for term in sorted(tokens, key=len, reverse=True))
+            match = next((hit for hit in hits if hit), None)
+            offset = min(max(0, match.start() - 400), len(text) - 1400) if match else 0
+        excerpt = text[offset : offset + 1400]
+        metadata = resource.resource_metadata or {}
+        result = {
+            "resource_id": resource.id,
+            "course_id": resource.course_id,
+            "chunk_id": chunk.id if chunk else f"course-resource-{resource.id}",
+            "source_kind": "course",
+            "location": f"片段 {chunk.chunk_index}" if chunk else "正文",
+            "title": resource.title,
+            "source": metadata.get("source_name") or resource.source or resource.title,
+            "source_url": metadata.get("source_url") or "",
+            "snippet": excerpt,
         }
-        scored = []
-        for chunk in chunks:
-            score = sum(1 for token in tokens if token.lower() in chunk.content.lower())
-            if score or any(char in chunk.content for char in question[:12]):
-                scored.append((score, chunk))
-        scored.sort(key=lambda item: item[0], reverse=True)
-        evidence = []
-        for _, chunk in scored[:limit]:
-            resource = resources.get(chunk.resource_id)
-            metadata = resource.resource_metadata if resource and isinstance(resource.resource_metadata, dict) else {}
-            evidence.append(
-                {
-                    "chunk_id": chunk.id,
-                    "resource_id": chunk.resource_id,
-                    "title": resource.title if resource else "课程知识库",
-                    "source": metadata.get("source_name") or "人工智能课程知识库",
-                    "source_url": metadata.get("source_url") or "",
-                    "location": f"第 {chunk.chunk_index} 节",
-                    "snippet": self._evidence_excerpt(chunk.content),
-                }
+        if start is not None:
+            result.update(quote_start=start + offset, quote_end=start + offset + len(excerpt))
+        return result
+
+    def _retrieve_tutor_evidence(
+        self,
+        db: Session,
+        question: str,
+        limit: int = 3,
+        course_id: int | None = None,
+        resource_id: int | None = None,
+    ) -> list[dict]:
+        tokens = evidence_terms(question)
+        if resource_id is not None:
+            resource = db.query(CourseResource).filter_by(id=resource_id, course_id=course_id, status="published").first()
+            if resource is None:
+                return []
+            chunks = db.query(ResourceChunk).filter_by(resource_id=resource_id, course_id=course_id).order_by(ResourceChunk.chunk_index)
+            ranked = sorted(chunks, key=lambda c: sum(len(t) for t in tokens if t in c.content.casefold()), reverse=True)
+            return [self._course_passage(resource, chunk, tokens) for chunk in ranked[:limit] or [None]]
+        if not tokens:
+            return []
+
+        def matches(*fields):
+            return or_(*(field.icontains(token, autoescape=True) for token in tokens for field in fields))
+
+        chunk_query = (
+            db.query(ResourceChunk, CourseResource)
+            .join(
+                CourseResource,
+                CourseResource.id == ResourceChunk.resource_id,
             )
+            .filter(CourseResource.status == "published", matches(ResourceChunk.content))
+        )
+        resource_query = db.query(CourseResource).filter(
+            CourseResource.status == "published",
+            matches(CourseResource.title, CourseResource.content),
+        )
+        question_query = db.query(Question).filter(current_questions(), matches(Question.stem, Question.explanation))
+        if course_id is not None:
+            chunk_query = chunk_query.filter(
+                CourseResource.course_id == course_id, ResourceChunk.course_id == course_id
+            )
+            resource_query = resource_query.filter(CourseResource.course_id == course_id)
+            question_query = question_query.filter(Question.course_id == course_id)
+        scored = []
+        for chunk, resource in chunk_query.order_by(ResourceChunk.id):
+            score = sum(len(token) for token in tokens if token.casefold() in chunk.content.casefold())
+            if score:
+                scored.append((score, chunk, resource))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        evidence = [self._course_passage(resource, chunk, tokens) for _, chunk, resource in scored[:limit]]
         if evidence:
             return evidence
 
         resource_candidates = []
-        for resource in db.query(CourseResource).limit(80).all():
+        for resource in resource_query.order_by(CourseResource.id):
             text = f"{resource.title} {resource.content or ''}"
             score = sum(len(token) for token in tokens if token.casefold() in text.casefold())
             if score:
                 resource_candidates.append(
                     (
                         score,
-                        {
-                            "chunk_id": f"course-resource-{resource.id}",
-                            "resource_id": resource.id,
-                            "title": resource.title,
-                            "source": resource.source or f"course_resource:{resource.id}",
-                            "source_url": (resource.resource_metadata or {}).get("source_url", "")
-                            if isinstance(resource.resource_metadata, dict)
-                            else "",
-                            "snippet": self._evidence_excerpt(resource.content or ""),
-                        },
+                        self._course_passage(resource, None, tokens),
                     )
                 )
-        for resource in db.query(ResourceCenter).filter(ResourceCenter.status == "published").limit(80).all():
+        public_materials = db.query(ResourceCenter).filter(
+            ResourceCenter.status == "published",
+            matches(ResourceCenter.title, ResourceCenter.description, ResourceCenter.content),
+        )
+        for resource in public_materials if course_id is None else ():
             text = f"{resource.title} {resource.description or ''} {resource.content or ''}"
             score = sum(len(token) for token in tokens if token.casefold() in text.casefold())
             if score:
@@ -986,14 +1033,17 @@ class LearningService:
                         {
                             "chunk_id": f"resource-center-{resource.id}",
                             "resource_id": resource.id,
+                            "source_kind": "catalog",
                             "title": resource.title,
                             "source": f"resource_center:{resource.id}",
                             "source_url": resource.url or "",
-                            "snippet": self._evidence_excerpt(resource.content or resource.description or ""),
+                            "snippet": self._evidence_excerpt(
+                                resource.content or resource.description or "", terms=tokens
+                            ),
                         },
                     )
                 )
-        for question_item in db.query(Question).limit(80).all():
+        for question_item in question_query.order_by(Question.id):
             text = f"{question_item.stem} {question_item.explanation or ''}"
             score = sum(len(token) for token in tokens if token.casefold() in text.casefold())
             if score:
@@ -1013,7 +1063,7 @@ class LearningService:
         return [item for _, item in resource_candidates[:limit]]
 
     @staticmethod
-    def _evidence_excerpt(content: str, limit: int = 180) -> str:
+    def _evidence_excerpt(content: str, limit: int = 180, terms: list[str] | None = None) -> str:
         """Return citation-safe plain text instead of raw Markdown fragments."""
         text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", str(content or ""))
         text = re.sub(r"<img\b[^>]*>", " ", text, flags=re.IGNORECASE)
@@ -1021,6 +1071,13 @@ class LearningService:
         text = re.sub(r"^#{1,6}\s*", "", text, flags=re.MULTILINE)
         text = re.sub(r"[`*_>|]", " ", text)
         text = re.sub(r"\s+", " ", text).strip()
+        if len(text) > limit and terms:
+            folded = text.casefold()
+            for term in sorted(terms, key=len, reverse=True):
+                match = folded.find(term.casefold())
+                if match >= 0:
+                    start = max(0, match - limit // 3)
+                    return ("…" if start else "") + text[start : start + limit].strip()
         return text[:limit].rstrip()
 
     def _knowledge_points_from_path(self, db: Session, path_id: int | None) -> list[str]:

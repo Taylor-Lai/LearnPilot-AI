@@ -15,6 +15,7 @@ from backend.app.models import (
     StudentProfile,
     User,
 )
+from backend.app.services.platform_settings import require_features
 
 router = APIRouter(prefix="/profile-builder", tags=["profile-builder"])
 
@@ -37,10 +38,12 @@ class ProfileBuilderRegenerateRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
 
 
-def _get_session(db: Session, session_id: str) -> ProfileBuilderSession:
+def _get_session(db: Session, session_id: str, current_user: User | None) -> ProfileBuilderSession:
     session = db.query(ProfileBuilderSession).filter(ProfileBuilderSession.session_id == session_id).first()
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile builder session not found")
+    if session.user_id is not None and (current_user is None or session.user_id != current_user.id):
+        raise HTTPException(status_code=403, detail="Profile builder session access denied")
     return session
 
 
@@ -230,7 +233,7 @@ def _finish_session(db: Session, builder_session: ProfileBuilderSession) -> dict
     return profile
 
 
-@router.post("/start")
+@router.post("/start", dependencies=[Depends(require_features("profileBuilderEnabled"))])
 def start_profile_builder(
     db: Session = Depends(get_db),
     current_user: User | None = Depends(optional_user),
@@ -259,12 +262,13 @@ def start_profile_builder(
     }
 
 
-@router.post("/answer")
+@router.post("/answer", dependencies=[Depends(require_features("profileBuilderEnabled"))])
 def answer_profile_builder(
     payload: ProfileBuilderAnswerRequest,
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(optional_user),
 ) -> dict:
-    builder_session = _get_session(db, payload.session_id)
+    builder_session = _get_session(db, payload.session_id, current_user)
     if builder_session.status == "completed":
         return {
             "session_id": builder_session.session_id,
@@ -316,20 +320,22 @@ def answer_profile_builder(
 def get_profile_builder_result(
     session_id: str = Query(min_length=1, max_length=64),
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(optional_user),
 ) -> dict:
-    builder_session = _get_session(db, session_id)
+    builder_session = _get_session(db, session_id, current_user)
     profile = builder_session.result_profile_json
     if profile is None:
         profile = _build_profile(_user_answers(db, session_id))
     return {"session_id": session_id, "profile": profile}
 
 
-@router.post("/regenerate")
+@router.post("/regenerate", dependencies=[Depends(require_features("profileBuilderEnabled"))])
 def regenerate_profile_builder(
     payload: ProfileBuilderRegenerateRequest,
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(optional_user),
 ) -> dict:
-    builder_session = _get_session(db, payload.session_id)
+    builder_session = _get_session(db, payload.session_id, current_user)
     profile = _finish_session(db, builder_session)
     db.commit()
     return {"session_id": builder_session.session_id, "profile": profile}

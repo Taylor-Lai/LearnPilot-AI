@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api/feedback", tags=["feedback"])
 
 class FeedbackCreateRequest(BaseModel):
     content: str = Field(min_length=5, max_length=5000)
-    contact: str = Field(min_length=3, max_length=255)
+    contact: str = Field(default="", max_length=255)
     feedback_type: str = Field(default="其他", max_length=64, alias="type")
     title: str | None = Field(default=None, max_length=200)
     remark: str | None = Field(default=None, max_length=2000)
@@ -45,12 +45,14 @@ def create_feedback(
     current_user: User | None = Depends(optional_user),
 ) -> dict:
     content = payload.content.strip()
+    if len(content) < 5 or (payload.allow_contact and len(payload.contact.strip()) < 3):
+        raise HTTPException(422, detail="请补全反馈内容和所选的联系方式")
     item = SystemFeedback(
         user_id=current_user.id if current_user else None,
         feedback_type=payload.feedback_type.strip() or "其他",
         title=(payload.title or content[:40]).strip(),
         content=content,
-        contact=payload.contact.strip(),
+        contact=payload.contact.strip() if payload.allow_contact else "",
         remark=(payload.remark or "").strip() or None,
         allow_contact=payload.allow_contact,
         status="待处理",

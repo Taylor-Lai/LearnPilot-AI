@@ -35,7 +35,14 @@ Docker Compose 使用 Nginx 将 `/api`、`/resources`、`/admin`、`/path`、`/p
 
 ```powershell
 npm run lint
+npm run test:unit
 npm run build
+npx playwright install chromium
+npm run test:e2e
 ```
+
+浏览器回归会启动独立 Vite 服务、离线 FastAPI 和临时 SQLite 数据库。默认使用仓库根目录的 `.venv` 或 PATH 中的 Python，可用 `LEARNPILOT_TEST_PYTHON` 指定已安装后端依赖的解释器。已有本机 Chrome 时，设置 `PLAYWRIGHT_CHANNEL=chrome` 可跳过 Chromium 下载。
+
+公开课程目录与知识卡在构建时从后端课程种子提取，构建上下文为仓库根目录。设计依据见[产品调研记录](../docs/product-research.md)。
 
 接口定义见[统一 API 参考](../docs/api-reference.md)，整体服务边界见[工程架构](../docs/architecture.md)。

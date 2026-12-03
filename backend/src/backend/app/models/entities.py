@@ -1,15 +1,16 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from backend.app.core.database import Base
+from backend.app.core.database import Base, utc_timestamp
 
 
 class TimestampMixin:
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_timestamp, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        DateTime, default=utc_timestamp, onupdate=utc_timestamp, nullable=False
     )
 
 
@@ -61,7 +62,7 @@ class CourseResource(TimestampMixin, Base):
     knowledge_point_id: Mapped[int | None] = mapped_column(ForeignKey("knowledge_point.id"))
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     resource_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    content: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[str] = mapped_column(Text().with_variant(MEDIUMTEXT(), "mysql"), nullable=False)
     source: Mapped[str | None] = mapped_column(String(255))
     source_type: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str | None] = mapped_column(String(32), default="published")
@@ -129,11 +130,12 @@ class ProfileBuilderMessage(Base):
     session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_timestamp, nullable=False)
 
 
 class MLProfileAnswer(Base):
     __tablename__ = "ml_profile_answer"
+    __table_args__ = (Index("uq_ml_profile_answer", "user_id", "session_id", "question_id", unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("user.id"))
@@ -141,7 +143,7 @@ class MLProfileAnswer(Base):
     question_id: Mapped[str] = mapped_column(String(128), nullable=False)
     question: Mapped[str | None] = mapped_column(Text)
     answer: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_timestamp, nullable=False)
 
 
 class ProducerTask(TimestampMixin, Base):
@@ -178,7 +180,7 @@ class ProducerChatMessage(Base):
     session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_timestamp, nullable=False)
 
 
 class StudentWeakness(TimestampMixin, Base):
@@ -252,7 +254,7 @@ class PathFeedback(Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("user.id"))
     rating: Mapped[int] = mapped_column(Integer, nullable=False)
     comment: Mapped[str | None] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_timestamp, nullable=False)
 
 
 class SystemFeedback(TimestampMixin, Base):
@@ -365,3 +367,17 @@ class ChatMessage(TimestampMixin, Base):
     role: Mapped[str] = mapped_column(String(32), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     agent_name: Mapped[str | None] = mapped_column(String(64))
+
+
+class TutorTurn(TimestampMixin, Base):
+    __tablename__ = "tutor_turn"
+    __table_args__ = (Index("ix_tutor_scope", "user_id", "course_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("user.id"), nullable=False)
+    course_id: Mapped[int | None] = mapped_column(ForeignKey("course.id"))
+    question_message_id: Mapped[int | None] = mapped_column(ForeignKey("chat_message.id"), unique=True)
+    answer_message_id: Mapped[int | None] = mapped_column(ForeignKey("chat_message.id"), unique=True)
+    answer_metadata: Mapped[dict | None] = mapped_column(JSON)
+    # A cleared scope keeps a revision even when there are no remaining messages.
+    reset_token: Mapped[str | None] = mapped_column(String(32))

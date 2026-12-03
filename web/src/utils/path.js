@@ -36,6 +36,7 @@ export function adaptPathListResponse(raw = {}) {
       title: item.title || '未命名路径',
       goal: item.goal || '',
       course: item.course || '',
+      courseId: item.course_id || null,
       progress: Number(item.progress) || 0,
       status: item.status || 'active',
       statusLabel: normalizePathStatus(item.status || 'active').label,
@@ -88,17 +89,12 @@ export function adaptPathResponse(raw = {}) {
     }
   })
 
-  const totalMinutes = nodes.reduce(
-    (sum, node) => sum + (Number(node.estimated_minutes) || 0),
-    0,
-  )
+  const totalMinutes = nodes.reduce((sum, node) => sum + (Number(node.estimated_minutes) || 0), 0)
 
   let duration = ''
   if (totalMinutes > 0) {
     duration =
-      totalMinutes >= 60
-        ? `约${Math.round((totalMinutes / 60) * 10) / 10}小时`
-        : `约${totalMinutes}分钟`
+      totalMinutes >= 60 ? `约${Math.round((totalMinutes / 60) * 10) / 10}小时` : `约${totalMinutes}分钟`
   }
 
   const title = data.title || ''
@@ -111,14 +107,14 @@ export function adaptPathResponse(raw = {}) {
     resources.push({
       type: step.title || `阶段${index + 1}`,
       desc: step.short || step.description || '',
-      items: step.stepResources.map((item, itemIndex) =>
-        normalizeResourceItem(item, itemIndex, index),
-      ),
+      items: step.stepResources.map((item, itemIndex) => normalizeResourceItem(item, itemIndex, index)),
     })
   })
 
   return {
     pathId: data.pathId || data.path_id || '',
+    courseId: data.course_id || null,
+    goal,
     title,
     summary,
     duration,

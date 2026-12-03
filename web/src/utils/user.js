@@ -66,7 +66,7 @@ export function saveAuthSession(token, userSource = {}) {
 export function clearAuthSession() {
   localStorage.removeItem('token')
   localStorage.removeItem('userInfo')
-  sessionStorage.removeItem('profileBuilderSessionId')
+  for (const key of ['profileBuilderSessionId','currentLearningPathId','currentEvaluationId','currentProducerTaskId']) sessionStorage.removeItem(key)
   window.dispatchEvent(new Event('userInfoUpdated'))
 }
 

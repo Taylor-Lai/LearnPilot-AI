@@ -1,3 +1,4 @@
+from backend.app.models.course_upload import CourseUpload
 from backend.app.models.entities import (
     ChatMessage,
     Course,
@@ -25,13 +26,18 @@ from backend.app.models.entities import (
     StudentProfile,
     StudentWeakness,
     SystemFeedback,
+    TutorTurn,
     User,
 )
+from backend.app.models.publication import AuthoredCourse, CoursePublication, PublicationItem
 
 __all__ = [
+    "AuthoredCourse",
     "ChatMessage",
     "Course",
+    "CoursePublication",
     "CourseResource",
+    "CourseUpload",
     "EvaluationResult",
     "FeedbackEvent",
     "ImportJob",
@@ -48,6 +54,7 @@ __all__ = [
     "ProducerTask",
     "ProfileBuilderMessage",
     "ProfileBuilderSession",
+    "PublicationItem",
     "Question",
     "ResourceCenter",
     "ResourceChunk",
@@ -55,5 +62,6 @@ __all__ = [
     "StudentProfile",
     "StudentWeakness",
     "SystemFeedback",
+    "TutorTurn",
     "User",
 ]

@@ -1,21 +1,26 @@
-import re
-from difflib import SequenceMatcher
+import json
+import logging
+from contextlib import aclosing
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from backend.app.adapters.ml_service_client import MLServiceClient
+from backend.app.api.profile import require_own_account
 from backend.app.core.config import get_settings
 from backend.app.core.database import check_database, get_db
 from backend.app.core.security import (
     create_access_token,
     get_current_user,
     hash_password,
-    optional_user,
     require_role,
     verify_password,
 )
 from backend.app.models import (
+    AuthoredCourse,
     Course,
     CourseResource,
     EvaluationResult,
@@ -51,34 +56,22 @@ from backend.app.schemas.dto import (
     TutorAskResponse,
     UserOut,
 )
+from backend.app.services import publication, tutor_history
+from backend.app.services.assessment import (
+    apply_suggestion,
+    assessment_path,
+    grade_answer,
+    recent_reference_answers,
+    review_item,
+    select_questions,
+    split_question_options,
+)
 from backend.app.services.import_service import resource_import_service
-from backend.app.services.learning_service import learning_service
+from backend.app.services.learning_service import LearningService, learning_service
+from backend.app.services.platform_settings import require_features
+from backend.app.services.publication_visibility import current_points, current_questions
 
 router = APIRouter()
-
-
-def _answer_matches(question_type: str, actual: str, expected: str) -> bool:
-    def normalize(value: str) -> str:
-        return re.sub(r"[^0-9a-zA-Z\u4e00-\u9fff]", "", value).casefold()
-
-    actual_value = normalize(actual)
-    expected_value = normalize(expected)
-    if not actual_value or not expected_value:
-        return False
-    if question_type == "true_false":
-        truthy = {"true", "正确", "对", "是"}
-        falsy = {"false", "错误", "错", "否"}
-        if actual_value in truthy:
-            actual_value = "true"
-        elif actual_value in falsy:
-            actual_value = "false"
-    if actual_value == expected_value:
-        return True
-    if min(len(actual_value), len(expected_value)) >= 4 and (
-        actual_value in expected_value or expected_value in actual_value
-    ):
-        return True
-    return SequenceMatcher(None, actual_value, expected_value).ratio() >= 0.68
 
 
 def to_profile_out(profile: dict) -> StudentProfileOut:
@@ -146,7 +139,12 @@ def health() -> dict:
     }
 
 
-@router.post("/api/v1/auth/register", response_model=AuthResponse, tags=["auth"])
+@router.post(
+    "/api/v1/auth/register",
+    response_model=AuthResponse,
+    tags=["auth"],
+    dependencies=[Depends(require_features("allowRegister"))],
+)
 def register(payload: AuthRegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
     email = payload.email.strip() if payload.email else None
     if email and db.query(User).filter(User.email == email).first():
@@ -187,12 +185,16 @@ def me(user: User = Depends(get_current_user)) -> UserOut:
 
 @router.get("/api/v1/courses", tags=["course"])
 def list_courses(db: Session = Depends(get_db)) -> list[dict]:
-    return [{"id": item.id, "name": item.name, "description": item.description} for item in db.query(Course).all()]
+    rows = (
+        db.query(Course, AuthoredCourse.slug).outerjoin(AuthoredCourse, AuthoredCourse.course_id == Course.id)
+        .order_by(AuthoredCourse.id.is_not(None), Course.id)
+    )
+    return [{"id": item.id, "name": item.name, "description": item.description, "catalog_slug": slug} for item, slug in rows]
 
 
 @router.get("/api/v1/knowledge-points", tags=["course"])
 def list_knowledge_points(course_id: int | None = None, db: Session = Depends(get_db)) -> list[dict]:
-    query = db.query(KnowledgePoint)
+    query = db.query(KnowledgePoint).filter(current_points())
     if course_id:
         query = query.filter(KnowledgePoint.course_id == course_id)
     return [
@@ -216,6 +218,8 @@ def import_course_resource(
 ) -> ImportJobOut:
     if db.get(Course, course_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found")
+    if db.query(AuthoredCourse.id).filter_by(course_id=course_id).first():
+        raise HTTPException(409, "请在创作中心修改资料并发布新版本")
     job = resource_import_service.import_payload(
         db, course_id, user.id, payload.filename, payload.source_type, payload.content
     )
@@ -243,12 +247,22 @@ def list_course_resources(course_id: int, db: Session = Depends(get_db)) -> list
             resource_type=item.resource_type,
             content=item.content,
             source=item.source,
-            source_type=item.source_type,
-            status=item.status,
-            version=item.version,
+            source_name=(item.resource_metadata or {}).get("source_name"),
+            source_url=(item.resource_metadata or {}).get("source_url"),
+            source_type=item.source_type or "text",
+            status=item.status or "published",
+            version=item.version or "v1",
         )
-        for item in db.query(CourseResource).filter(CourseResource.course_id == course_id).all()
+        for item in db.query(CourseResource).filter_by(course_id=course_id, status="published").all()
     ]
+
+
+@router.get("/api/v1/courses/{course_id}/resources/{resource_id}", response_model=CourseResourceOut, tags=["course"])
+def read_course_resource(course_id: int, resource_id: int, db: Session = Depends(get_db)):
+    row = db.query(CourseResource).filter_by(id=resource_id, course_id=course_id, status="published").first()
+    if row is None:
+        raise HTTPException(404, "课程材料不存在")
+    return row
 
 
 @router.get("/api/v1/courses/{course_id}/questions", response_model=list[QuestionOut], tags=["course"])
@@ -269,7 +283,7 @@ def list_course_questions(
             difficulty=item.difficulty,
             source=item.source,
         )
-        for item in db.query(Question).filter(Question.course_id == course_id).all()
+        for item in db.query(Question).filter(Question.course_id == course_id, current_questions()).all()
     ]
 
 
@@ -280,42 +294,66 @@ def list_course_questions(
 )
 def list_assessment_questions(
     course_id: int,
-    limit: int = 5,
+    limit: int = Query(5, ge=1, le=20),
+    path_id: int | None = None,
+    retry_question_id: int | None = None,
+    mode: Literal["graded", "reference"] = "graded",
+    chapter: str | None = Query(None, max_length=96),
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> list[AssessmentQuestionOut]:
-    rows = db.query(Question).filter(Question.course_id == course_id).order_by(Question.id.asc()).limit(limit).all()
-    return [
-        AssessmentQuestionOut(
+    path = assessment_path(db, path_id, current_user.id, course_id)
+    if retry_question_id is not None and mode != "graded":
+        raise HTTPException(422, "错题再练使用客观题")
+    question_ids = None
+    if chapter is not None:
+        question_ids = publication.chapter_questions(db, course_id, chapter)
+        if question_ids is None:
+            raise HTTPException(404, "当前课程版本中找不到这个章节，请重新选择练习范围")
+    rows = select_questions(db, course_id, current_user.id, path, limit, retry_question_id, mode, question_ids)
+    result = []
+    for item, point in rows:
+        stem, options = split_question_options(item.stem) if item.question_type in {"single_choice", "multiple_choice"} else (item.stem, [])
+        result.append(AssessmentQuestionOut(
             id=item.id,
             course_id=item.course_id,
             knowledge_point_id=item.knowledge_point_id,
+            knowledge_point=point,
             question_type=item.question_type,
-            stem=item.stem,
-            options=[],
+            stem=stem,
+            options=options,
             difficulty=item.difficulty,
-        )
-        for item in rows
-    ]
+        ))
+    return result
 
 
-@router.post("/api/v1/profile/analyze", response_model=ProfileAnalyzeResponse, tags=["profile"])
+@router.post(
+    "/api/v1/profile/analyze",
+    response_model=ProfileAnalyzeResponse,
+    tags=["profile"],
+    dependencies=[Depends(require_features("profileBuilderEnabled"))],
+)
 def analyze_profile(
-    payload: ProfileAnalyzeRequest, db: Session = Depends(get_db), current_user: User | None = Depends(optional_user)
+    payload: ProfileAnalyzeRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
 ) -> ProfileAnalyzeResponse:
     db_profile, profile = learning_service.analyze_profile(
-        db, resolve_user_id(payload.user_id, current_user), payload.text
+        db, require_own_account(current_user, payload.user_id), payload.text
     )
     return ProfileAnalyzeResponse(profile_id=db_profile.id, profile=to_profile_out(profile))
 
 
-@router.post("/api/v1/resources/generate", response_model=ResourceGenerateResponse, tags=["resource"])
+@router.post(
+    "/api/v1/resources/generate",
+    response_model=ResourceGenerateResponse,
+    tags=["resource"],
+    dependencies=[Depends(require_features("multiAgentEnabled"))],
+)
 def generate_resources(
     payload: ResourceGenerateRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(optional_user),
+    current_user: User = Depends(get_current_user),
 ) -> ResourceGenerateResponse:
-    user_id = resolve_user_id(payload.user_id, current_user)
+    user_id = require_own_account(current_user, payload.user_id)
     resources = learning_service.generate_resources(
         db,
         user_id,
@@ -327,91 +365,231 @@ def generate_resources(
     return ResourceGenerateResponse(resources=[to_resource_out(item) for item in resources])
 
 
-@router.post("/api/v1/paths/plan", response_model=PathPlanResponse, tags=["path"])
-def plan_path(payload: PathPlanRequest, db: Session = Depends(get_db)) -> PathPlanResponse:
+@router.post(
+    "/api/v1/paths/plan",
+    response_model=PathPlanResponse,
+    tags=["path"],
+    dependencies=[Depends(require_features("learningPathEnabled"))],
+)
+def plan_path(
+    payload: PathPlanRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
+) -> PathPlanResponse:
     path, nodes = learning_service.plan_path(
-        db, payload.user_id, payload.course_id, payload.goal, payload.weak_points, payload.resource_ids
+        db, require_own_account(current_user, payload.user_id), payload.course_id, payload.goal, payload.weak_points, payload.resource_ids
     )
     return to_path_response(path, nodes)
 
 
-@router.post("/api/v1/tutor/ask", response_model=TutorAskResponse, tags=["tutor"])
+@router.post(
+    "/api/v1/tutor/ask",
+    response_model=TutorAskResponse,
+    tags=["tutor"],
+    dependencies=[Depends(get_current_user), Depends(require_features("aiTutorEnabled"))],
+)
 def ask_tutor(
-    payload: TutorAskRequest, db: Session = Depends(get_db), current_user: User | None = Depends(optional_user)
+    payload: TutorAskRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
 ) -> TutorAskResponse:
+    user_id, revision = _prepare_tutor(payload, db, current_user)
     answer = learning_service.ask_tutor(
         db,
-        resolve_user_id(payload.user_id, current_user),
+        user_id,
         payload.question,
         payload.profile.model_dump() if payload.profile else None,
         payload.history,
+        course_id=payload.course_id,
+        replace_turn_id=payload.replace_turn_id,
+        resource_id=payload.resource_id,
+        revision=revision,
     )
     return TutorAskResponse(**answer)
+
+
+def _prepare_tutor(payload: TutorAskRequest, db: Session, user: User) -> tuple[int, str]:
+    user_id = require_own_account(user, payload.user_id)
+    if payload.course_id is not None and db.get(Course, payload.course_id) is None:
+        raise HTTPException(status_code=404, detail="课程不存在")
+    if payload.resource_id is not None and not db.query(CourseResource.id).filter_by(
+        id=payload.resource_id, course_id=payload.course_id, status="published"
+    ).first():
+        raise HTTPException(404, "这份资料已更新，请从当前课程重新选择")
+    revision = tutor_history.prepare(
+        db, user_id, payload.course_id, payload.question, payload.replace_turn_id, payload.history_revision
+    )
+    return user_id, revision
+
+
+@router.get("/api/v1/tutor/history", tags=["tutor"])
+def get_tutor_history(
+    response: Response,
+    course_id: int | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return tutor_history.read(db, current_user.id, course_id)
+
+
+@router.get("/api/v1/tutor/turns/{turn_id}/citations/{citation_id}", tags=["tutor"])
+def read_tutor_citation(
+    turn_id: int, citation_id: int, response: Response, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return tutor_history.read_citation(db, user.id, turn_id, citation_id)
+
+
+@router.delete("/api/v1/tutor/history", tags=["tutor"])
+def clear_tutor_history(
+    course_id: int | None = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
+):
+    if course_id is not None and db.get(Course, course_id) is None:
+        raise HTTPException(404, "课程不存在")
+    owner_id = current_user.id
+    db.rollback()  # Start the writer transaction after authentication and course validation.
+    return tutor_history.clear(db, owner_id, course_id)
+
+
+@router.post(
+    "/api/v1/tutor/ask/stream",
+    tags=["tutor"],
+    dependencies=[Depends(get_current_user), Depends(require_features("aiTutorEnabled"))],
+)
+def stream_tutor(
+    payload: TutorAskRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    user_id, revision = _prepare_tutor(payload, db, current_user)
+    bind = db.get_bind()
+    db.rollback()
+    profile = payload.profile.model_dump() if payload.profile else None
+
+    # Streaming may outlive FastAPI's request-scoped dependency. Release each SQL session before network I/O.
+    def retrieve():
+        with Session(bind) as read_db:
+            return learning_service.tutor_evidence(read_db, payload.question, payload.history, payload.course_id, payload.resource_id)
+
+    def save(evidence, result):
+        with Session(bind) as write_db:
+            answer = learning_service.complete_tutor_turn(
+                write_db,
+                user_id,
+                payload.question,
+                profile,
+                evidence,
+                result,
+                payload.course_id,
+                payload.replace_turn_id,
+                revision,
+            )
+        return TutorAskResponse(**answer).model_dump()
+
+    async def events():
+        yield {"type": "status", "stage": "retrieving"}
+        evidence = await run_in_threadpool(retrieve)
+        if payload.resource_id is not None and not evidence:
+            raise HTTPException(409, "提问期间这份资料已更新，请打开当前版本后再问")
+        yield {"type": "status", "stage": "retrieved", "count": len(evidence)}
+        async with aclosing(
+            learning_service.tutor_agent.stream(payload.question, profile, payload.history, evidence)
+        ) as upstream:
+            async for event in upstream:
+                if event["type"] == "answer":
+                    if await request.is_disconnected():
+                        return
+                    result = await run_in_threadpool(save, evidence, event["result"])
+                    yield {"type": "done", "result": result}
+                    return
+                yield event
+
+    async def body():
+        try:
+            async with aclosing(events()) as messages:
+                async for event in messages:
+                    yield json.dumps(event, ensure_ascii=False) + "\n"
+        except HTTPException as error:
+            yield json.dumps({"type": "error", "message": error.detail}, ensure_ascii=False) + "\n"
+        except Exception:
+            logging.getLogger(__name__).exception("Tutor stream failed")
+            yield json.dumps({"type": "error", "message": "讲解未能完成，请重新发送。"}, ensure_ascii=False) + "\n"
+
+    return StreamingResponse(
+        body(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/api/v1/evaluations/submit", response_model=EvaluationSubmitResponse, tags=["evaluation"])
 def submit_evaluation(
     payload: EvaluationSubmitRequest,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(optional_user),
+    current_user: User = Depends(get_current_user),
 ) -> EvaluationSubmitResponse:
-    user_id = resolve_user_id(payload.user_id, current_user)
+    user_id = current_user.id
+    if payload.user_id is not None and payload.user_id != user_id:
+        raise HTTPException(403, "只能提交自己的测评")
+    path = assessment_path(db, payload.path_id, user_id, payload.course_id)
     wrong_items: list[dict] = []
-    assessed_knowledge_points: list[str] = []
-    evaluation_course_id = payload.course_id
-    if payload.answers:
-        question_ids = [item.question_id for item in payload.answers]
-        questions = db.query(Question).filter(Question.id.in_(question_ids)).all()
-        question_map = {item.id: item for item in questions}
-        if questions:
-            evaluation_course_id = evaluation_course_id or questions[0].course_id
-            point_ids = {item.knowledge_point_id for item in questions if item.knowledge_point_id}
-            assessed_knowledge_points = [
-                item.name for item in db.query(KnowledgePoint).filter(KnowledgePoint.id.in_(point_ids)).all()
-            ]
-        correct_count = 0
-        for submitted in payload.answers:
-            question = question_map.get(submitted.question_id)
-            if question is None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Question {submitted.question_id} does not exist",
-                )
-            expected = (question.answer or "").strip()
-            actual = submitted.answer.strip()
-            correct = _answer_matches(question.question_type, actual, expected)
-            correct_count += int(correct)
-            db.add(
-                StudentAnswer(
-                    user_id=user_id,
-                    course_id=question.course_id,
-                    question_id=question.id,
-                    knowledge_point=str(question.knowledge_point_id or ""),
-                    answer=actual,
-                    score=1.0 if correct else 0.0,
-                    correct=correct,
-                    elapsed_seconds=submitted.elapsed_seconds,
-                )
-            )
-            if not correct:
-                wrong_items.append(
-                    {
-                        "question_id": question.id,
-                        "stem": question.stem,
-                        "user_answer": actual,
-                        "correct_answer": expected,
-                        "explanation": question.explanation or "",
-                    }
-                )
-        total_count = len(payload.answers)
-    else:
-        if payload.correct_count is None or payload.total_count is None:
+    reference_items: list[dict] = []
+    graded_seconds = 0
+    point_outcomes: dict[str, list[bool]] = {}
+    evaluation_course_id = payload.course_id or (path.course_id if path else None)
+    question_ids = [item.question_id for item in payload.answers]
+    if len(question_ids) != len(set(question_ids)):
+        raise HTTPException(422, "同一题目只能提交一个答案")
+    questions = db.query(Question).filter(Question.id.in_(question_ids)).all()
+    if question_ids and db.query(Question.id).filter(Question.id.in_(question_ids), ~current_questions()).first():
+        raise HTTPException(409, "课程已发布新版本，请重新开始本次练习")
+    question_map = {item.id: item for item in questions}
+    if questions:
+        evaluation_course_id = evaluation_course_id or questions[0].course_id
+    if any(item.course_id != evaluation_course_id for item in questions):
+        raise HTTPException(422, "提交的题目必须属于所选课程")
+    point_ids = {item.knowledge_point_id for item in questions if item.knowledge_point_id}
+    points = dict(db.query(KnowledgePoint.id, KnowledgePoint.name).filter(KnowledgePoint.id.in_(point_ids)).all())
+    correct_count = 0
+    for submitted in payload.answers:
+        question = question_map.get(submitted.question_id)
+        if question is None:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="answers or correct_count/total_count is required",
+                detail=f"Question {submitted.question_id} does not exist",
             )
-        correct_count = payload.correct_count
-        total_count = payload.total_count
+        expected = (question.answer or "").strip()
+        actual = submitted.answer.strip()
+        if not actual:
+            raise HTTPException(422, "请先作答再提交")
+        correct = grade_answer(question.question_type, actual, expected)
+        point = points.get(question.knowledge_point_id)
+        if correct is None:
+            reference_items.append(review_item(question, point, actual))
+        else:
+            graded_seconds += submitted.elapsed_seconds
+            correct_count += int(correct)
+            if point:
+                point_outcomes.setdefault(point, []).append(correct)
+            if not correct:
+                wrong_items.append(review_item(question, point, actual))
+        db.add(
+            StudentAnswer(
+                user_id=user_id,
+                course_id=question.course_id,
+                question_id=question.id,
+                knowledge_point=str(question.knowledge_point_id or ""),
+                answer=actual,
+                score=None if correct is None else float(correct),
+                correct=correct,
+                elapsed_seconds=submitted.elapsed_seconds,
+            )
+        )
+    total_count = len(payload.answers) - len(reference_items)
+    if total_count == 0:
+        db.commit()
+        return EvaluationSubmitResponse(
+            mastery_score=None, feedback="简答已保存。请逐题对照参考要点，检查自己的解释。",
+            profile_update={}, reference_items=reference_items, correct_count=0, total_count=0,
+        )
 
     evaluation = learning_service.evaluate(
         db,
@@ -420,23 +598,20 @@ def submit_evaluation(
         correct_count,
         total_count,
         payload.completed_resource_count,
-        payload.study_minutes,
+        round(graded_seconds / 60) if reference_items else payload.study_minutes,
         course_id=evaluation_course_id,
-        assessed_knowledge_points=assessed_knowledge_points,
-    )
-    accuracy = correct_count / total_count
-    evaluation.profile_update = {
-        **(evaluation.profile_update or {}),
-        "assessment": {
+        point_scores={point: sum(values) / len(values) for point, values in point_outcomes.items()},
+        assessment={
             "correct_count": correct_count,
             "total_count": total_count,
-            "accuracy": accuracy,
+            "accuracy": correct_count / total_count,
             "wrong_items": wrong_items,
+            "reference_items": reference_items,
+            "course_id": evaluation_course_id,
+            "elapsed_seconds": graded_seconds,
         },
-    }
-    db.add(evaluation)
-    db.commit()
-    db.refresh(evaluation)
+    )
+    accuracy = correct_count / total_count
     return EvaluationSubmitResponse(
         evaluation_id=evaluation.id,
         mastery_score=evaluation.mastery_score,
@@ -450,6 +625,7 @@ def submit_evaluation(
         correct_count=correct_count,
         total_count=total_count,
         wrong_items=wrong_items,
+        reference_items=reference_items,
     )
 
 
@@ -460,16 +636,27 @@ def _evaluation_payload(evaluation: EvaluationResult) -> dict:
     return {
         "evaluation_id": evaluation.id,
         "path_id": evaluation.path_id,
+        "course_id": assessment.get("course_id"),
         "mastery_score": evaluation.mastery_score,
         "score": round(float(accuracy) * 100, 1) if accuracy is not None else None,
         "accuracy": accuracy,
         "correct_count": assessment.get("correct_count"),
         "total_count": assessment.get("total_count"),
         "wrong_items": assessment.get("wrong_items") or [],
+        "reference_items": assessment.get("reference_items") or [],
         "feedback": evaluation.feedback,
         "profile_update": profile_update,
         "created_at": evaluation.created_at.isoformat() if evaluation.created_at else None,
     }
+
+
+@router.post(
+    "/api/v1/evaluations/{evaluation_id}/apply",
+    tags=["evaluation"],
+    dependencies=[Depends(require_features("learningPathEnabled"))],
+)
+def apply_evaluation(evaluation_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    return apply_suggestion(db, evaluation_id, current_user.id)
 
 
 @router.get("/api/v1/evaluations/history", tags=["evaluation"])
@@ -485,7 +672,10 @@ def evaluation_history(
         .limit(max(1, min(limit, 100)))
         .all()
     )
-    return {"items": [_evaluation_payload(item) for item in rows], "total": len(rows)}
+    return {
+        "items": [_evaluation_payload(item) for item in rows], "total": len(rows),
+        "reference_items": recent_reference_answers(db, current_user.id, max(1, min(limit, 100))),
+    }
 
 
 @router.get("/api/v1/evaluations/{evaluation_id}", tags=["evaluation"])
@@ -503,12 +693,18 @@ def evaluation_detail(
     return _evaluation_payload(evaluation)
 
 
-@router.post("/api/v1/learning/start", response_model=LearningStartResponse, tags=["workflow"])
+@router.post(
+    "/api/v1/learning/start",
+    response_model=LearningStartResponse,
+    tags=["workflow"],
+    dependencies=[Depends(require_features("profileBuilderEnabled", "multiAgentEnabled", "learningPathEnabled"))],
+)
 def start_learning(
-    payload: LearningStartRequest, db: Session = Depends(get_db), current_user: User | None = Depends(optional_user)
+    payload: LearningStartRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
 ) -> LearningStartResponse:
-    user_id = resolve_user_id(payload.user_id, current_user)
-    profile, resources, path, nodes = learning_service.start_learning(
+    user_id = require_own_account(current_user, payload.user_id)
+    service = LearningService()
+    profile, resources, path, nodes = service.start_learning(
         db,
         user_id,
         payload.course_id,
@@ -518,9 +714,9 @@ def start_learning(
         profile=to_profile_out(profile),
         resources=[to_resource_out(item) for item in resources],
         path=to_path_response(path, nodes),
-        ml_trace=(learning_service.last_ml_result or {}).get("agent_traces", []),
-        retrieval_evidence=(learning_service.last_ml_result or {}).get("retrieval_evidence", []),
-        generation_quality=(learning_service.last_ml_result or {}).get("generation_quality"),
+        ml_trace=(service.last_ml_result or {}).get("agent_traces", []),
+        retrieval_evidence=(service.last_ml_result or {}).get("retrieval_evidence", []),
+        generation_quality=(service.last_ml_result or {}).get("generation_quality"),
     )
 
 
@@ -536,10 +732,6 @@ def _check_redis(redis_url: str) -> bool:
 
 def to_user_out(user: User) -> UserOut:
     return UserOut(id=user.id, username=user.username, display_name=user.display_name, role=user.role)
-
-
-def resolve_user_id(payload_user_id: int | None, current_user: User | None) -> int:
-    return current_user.id if current_user else payload_user_id or 1
 
 
 def to_import_job_out(job: ImportJob) -> ImportJobOut:

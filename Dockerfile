@@ -83,6 +83,7 @@ WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN --mount=type=cache,id=learnpilot-web-npm,target=/root/.npm,sharing=locked npm ci --prefer-offline --no-audit
 COPY web ./
+COPY backend/data/knowledge_base/*_seed.json /app/backend/data/knowledge_base/
 ARG VITE_API_BASE_URL=""
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
 RUN npm run build

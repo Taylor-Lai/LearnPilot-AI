@@ -4,11 +4,11 @@
       <section class="profile-card">
         <div class="section-head">
           <div>
-            <p class="eyebrow">PERSONAL CENTER</p>
-            <h2>个人中心</h2>
+
+            <h1>个人档案</h1>
           </div>
 
-          <button class="edit-btn" @click="toggleEdit">
+          <button class="edit-btn" :disabled="isLoading || saving" @click="toggleEdit">
             {{ isEditing ? '取消编辑' : '编辑资料' }}
           </button>
         </div>
@@ -19,7 +19,7 @@
               <img
                 v-if="form.avatar"
                 :src="form.avatar"
-                alt="avatar"
+                alt="个人头像"
                 class="avatar-img"
               />
               <span v-else class="avatar-text">
@@ -40,10 +40,11 @@
 
           <div class="info-grid">
             <div class="info-item">
-              <label>昵称</label>
+              <label for="profile-nickname">昵称</label>
               <input
                 v-if="isEditing"
                 v-model="form.nickname"
+                id="profile-nickname"
                 class="info-input"
                 placeholder="请输入昵称"
               />
@@ -67,10 +68,11 @@
             </div>
 
             <div class="info-item">
-              <label>性别</label>
+              <label for="profile-gender">性别</label>
               <select
                 v-if="isEditing"
                 v-model="form.gender"
+                id="profile-gender"
                 class="info-input"
               >
                 <option value="">未设置</option>
@@ -83,10 +85,11 @@
             </div>
 
             <div class="info-item">
-              <label>手机号</label>
+              <label for="profile-phone">手机号</label>
               <input
                 v-if="isEditing"
                 v-model="form.phone"
+                id="profile-phone"
                 class="info-input"
                 placeholder="请输入手机号"
               />
@@ -114,7 +117,7 @@
       <section class="summary-card">
         <div class="section-head">
           <div>
-            <p class="eyebrow">LEARNING PROFILE</p>
+
             <h2>学习画像摘要</h2>
           </div>
           <RouterLink :to="{ name: 'profileBuilder' }" class="action-btn link-btn">
@@ -166,7 +169,7 @@
       <section class="stats-card">
         <div class="section-head">
           <div>
-            <p class="eyebrow">STATISTICS</p>
+
             <h2>学习统计</h2>
           </div>
         </div>
@@ -184,18 +187,18 @@
           </article>
           <article class="stat-item">
             <span>平均路径进度</span>
-            <strong>{{ statistics.averagePathProgress }}%</strong>
+            <strong>{{ statistics.averagePathProgress == null ? '暂无记录' : statistics.averagePathProgress + '%' }}</strong>
           </article>
           <article class="stat-item">
-            <span>评测次数</span>
+            <span>近 20 条测评记录数</span>
             <strong>{{ statistics.evaluationCount }}</strong>
           </article>
           <article class="stat-item">
-            <span>平均评测分</span>
-            <strong>{{ statistics.averageScore }}</strong>
+            <span>近 20 条测评平均分</span>
+            <strong>{{ statistics.averageScore ?? '暂无记录' }}</strong>
           </article>
           <article class="stat-item">
-            <span>资源生成任务</span>
+            <span>近 20 条生成任务数</span>
             <strong>{{ statistics.producerTaskCount }}</strong>
           </article>
         </div>
@@ -204,7 +207,7 @@
       <section class="history-card">
         <div class="section-head">
           <div>
-            <p class="eyebrow">RECENT PATHS</p>
+
             <h2>最近学习路径</h2>
           </div>
           <RouterLink :to="{ name: 'learningPath' }" class="action-btn link-btn">前往路径页</RouterLink>
@@ -243,7 +246,7 @@
       <section class="history-card">
         <div class="section-head">
           <div>
-            <p class="eyebrow">RECENT EVALUATIONS</p>
+
             <h2>最近学习评测</h2>
           </div>
           <RouterLink :to="{ name: 'evaluation' }" class="action-btn link-btn">前往评测页</RouterLink>
@@ -279,7 +282,7 @@
       <section class="history-card">
         <div class="section-head">
           <div>
-            <p class="eyebrow">RECENT TASKS</p>
+
             <h2>最近资源生成任务</h2>
           </div>
           <RouterLink :to="{ name: 'multiAgentResource' }" class="action-btn link-btn">前往生成页</RouterLink>
@@ -325,7 +328,7 @@ import { getUserInfo, updateUserInfo } from '../api/auth'
 import { getCurrentProfile, getUserPathList } from '../api/path'
 import { getEvaluationHistory } from '../api/evaluation'
 import { listTasks } from '../api/producer'
-import { userStore } from '../stores/userStore'
+import { getStoredUserInfo } from '../utils/user'
 import { adaptPathListResponse } from '../utils/path'
 import { setCurrentPathId } from '../utils/pathSession'
 import { setCurrentProducerTaskId } from '../utils/producerSession'
@@ -427,8 +430,7 @@ const statsLoading = computed(() => pathsLoading.value || evaluationsLoading.val
 const statsError = computed(() => {
   const errors = [pathsError.value, evaluationsError.value, producerError.value].filter(Boolean)
   if (!errors.length) return ''
-  if (errors.length === 3) return '学习统计数据暂时无法加载，请稍后刷新。'
-  return ''
+  return '部分学习记录暂时无法加载，请稍后刷新。'
 })
 
 const statistics = computed(() => buildStatistics(
@@ -547,7 +549,7 @@ async function fetchEvaluations() {
     const response = await getEvaluationHistory()
     const items = response?.items || []
     evaluationItems.value = items
-    evaluationTotal.value = Number(response?.total) || items.length
+    evaluationTotal.value = items.length
   } catch (error) {
     evaluationsError.value = `评测加载失败：${error.message || '请稍后重试'}`
     evaluationItems.value = []
@@ -564,7 +566,7 @@ async function fetchProducerTasks() {
     const response = await listTasks({ limit: 20 })
     const items = response?.items || []
     producerItems.value = items
-    producerTotal.value = Number(response?.total) || items.length
+    producerTotal.value = items.length
   } catch (error) {
     producerError.value = `生成任务加载失败：${error.message || '请稍后重试'}`
     producerItems.value = []
@@ -574,83 +576,21 @@ async function fetchProducerTasks() {
   }
 }
 
+function applyAccount(account) {
+  if (!account) return
+  for (const field of Object.keys(form)) {
+    form[field] = account[field] ?? ''
+  }
+  syncOldForm()
+}
+
 const loadUserInfo = async () => {
-  const token = localStorage.getItem('token')
-  if (!token) {
-    showMessage('请先登录', true)
-    setTimeout(() => {
-      router.push('/login')
-    }, 1000)
-    return
-  }
-
-  if (userStore.state.isLoggedIn) {
-    form.username = userStore.state.username || ''
-    form.nickname = userStore.state.nickname || ''
-    form.email = userStore.state.email || ''
-    form.role = userStore.state.userRole || 'USER'
-    form.avatar = userStore.state.avatar || ''
-  } else {
-    try {
-      const userInfoStr = localStorage.getItem('userInfo')
-      if (userInfoStr) {
-        const userInfo = JSON.parse(userInfoStr)
-        form.username = userInfo.username || ''
-        form.nickname = userInfo.nickname || ''
-        form.email = userInfo.email || ''
-        form.role = userInfo.role || 'USER'
-        form.avatar = userInfo.avatar || ''
-      }
-    } catch (error) {
-      console.error('读取 localStorage 失败:', error)
-    }
-  }
-
+  applyAccount(getStoredUserInfo())
+  isLoading.value = true
   try {
-    isLoading.value = true
-    const data = await getUserInfo()
-
-    form.username = data.username || form.username
-    form.nickname = data.nickname || form.nickname
-    form.email = data.email || form.email
-    form.gender = data.gender || ''
-    form.phone = data.phone || ''
-    form.role = data.role || form.role || 'USER'
-    form.avatar = data.avatar || form.avatar
-
-    syncOldForm()
-
-    const tokenValue = localStorage.getItem('token')
-    if (tokenValue) {
-      userStore.updateUserInfo({
-        username: form.username,
-        nickname: form.nickname,
-        email: form.email,
-        role: form.role,
-        avatar: form.avatar,
-        token: tokenValue,
-      })
-    }
-
-    localStorage.setItem(
-      'userInfo',
-      JSON.stringify({
-        username: form.username,
-        nickname: form.nickname,
-        email: form.email,
-        gender: form.gender,
-        phone: form.phone,
-        role: form.role,
-        avatar: form.avatar,
-      }),
-    )
-
-    window.dispatchEvent(new Event('userInfoUpdated'))
+    applyAccount(await getUserInfo())
   } catch (error) {
-    console.error('获取用户信息失败:', error)
-    if (!form.username && !form.nickname) {
-      showMessage('获取用户信息失败，请刷新重试', true)
-    }
+    showMessage(error.message || '账户资料加载失败，请刷新重试', true)
   } finally {
     isLoading.value = false
   }
@@ -677,39 +617,7 @@ const saveProfile = async () => {
       avatar: form.avatar,
     })
 
-    form.nickname = data.nickname ?? form.nickname
-    form.gender = data.gender ?? form.gender
-    form.phone = data.phone ?? form.phone
-    form.avatar = data.avatar ?? form.avatar
-
-    syncOldForm()
-
-    const token = localStorage.getItem('token')
-    if (token) {
-      userStore.updateUserInfo({
-        username: form.username,
-        nickname: form.nickname,
-        email: form.email,
-        role: form.role,
-        avatar: form.avatar,
-        token,
-      })
-    }
-
-    localStorage.setItem(
-      'userInfo',
-      JSON.stringify({
-        username: form.username,
-        nickname: form.nickname,
-        email: form.email,
-        gender: form.gender,
-        phone: form.phone,
-        role: form.role,
-        avatar: form.avatar,
-      }),
-    )
-
-    window.dispatchEvent(new Event('userInfoUpdated'))
+    applyAccount(data)
     isEditing.value = false
     showMessage('个人信息已保存')
   } catch (error) {
@@ -770,8 +678,8 @@ onMounted(async () => {
 
 .profile-page {
   min-height: 100vh;
-  background: #f7f8fa;
-  color: #111827;
+  background: var(--bg-page);
+  color: var(--text-primary);
 }
 
 .back-wrap {
@@ -788,7 +696,8 @@ onMounted(async () => {
   gap: 24px;
 }
 
-.profile-card { grid-column: 1 / -1; }
+.profile-card { grid-column: 1 / -1; border-top: 4px solid var(--accent-primary); }
+.section-head h1 { margin:0; font-size:clamp(1.8rem,3vw,2.4rem); }
 .summary-card, .stats-card { grid-column: span 3; }
 .history-card { grid-column: span 2; }
 
@@ -801,7 +710,7 @@ onMounted(async () => {
   padding: 26px;
   border-radius: 18px;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   box-shadow: var(--shadow-md);
 }
 
@@ -817,18 +726,9 @@ onMounted(async () => {
   margin-bottom: 26px;
 }
 
-.eyebrow {
-  margin: 0 0 10px;
-  color: #111827;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
 h2 {
   margin: 0;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 28px;
   font-weight: 800;
   line-height: 1.25;
@@ -868,7 +768,7 @@ h2 {
   padding: 16px;
   border-radius: 16px;
   background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
 }
 
 .summary-item.full-width {
@@ -878,13 +778,13 @@ h2 {
 .summary-item label {
   display: block;
   margin-bottom: 8px;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 700;
 }
 
 .summary-value {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 15px;
   font-weight: 600;
   line-height: 1.7;
@@ -900,7 +800,7 @@ h2 {
   padding: 18px;
   border-radius: 16px;
   background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
 }
 
 .stat-item span {
@@ -912,7 +812,7 @@ h2 {
 }
 
 .stat-item strong {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 28px;
   line-height: 1;
 }
@@ -931,7 +831,7 @@ h2 {
   padding: 18px 20px;
   border-radius: 18px;
   background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   text-align: left;
   font: inherit;
   color: inherit;
@@ -944,7 +844,7 @@ h2 {
 
 .record-item.clickable:hover {
   transform: translateY(-2px);
-  border-color: #111827;
+  border-color: var(--text-primary);
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.06);
 }
 
@@ -954,14 +854,14 @@ h2 {
 
 .record-title {
   margin-bottom: 6px;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 16px;
   font-weight: 800;
 }
 
 .record-meta {
   margin-bottom: 6px;
-  color: #4b5563;
+  color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -978,7 +878,7 @@ h2 {
 }
 
 .record-score {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 700;
 }
@@ -991,8 +891,8 @@ h2 {
   height: 32px;
   padding: 0 12px;
   border-radius: 999px;
-  background: #f3f4f6;
-  color: #111827;
+  background: var(--bg-muted);
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 800;
 }
@@ -1008,7 +908,7 @@ h2 {
   flex: 1;
   height: 8px;
   border-radius: 999px;
-  background: #e5e7eb;
+  background: var(--border-default);
   overflow: hidden;
 }
 
@@ -1016,12 +916,12 @@ h2 {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: #111827;
+  background: var(--text-primary);
 }
 
 .progress-row span {
   min-width: 42px;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 700;
 }
@@ -1040,7 +940,7 @@ h2 {
 }
 
 .inline-link {
-  color: #111827;
+  color: var(--text-primary);
   font-weight: 700;
   text-decoration: underline;
 }
@@ -1053,7 +953,7 @@ h2 {
   padding: 0 18px;
   border: none;
   border-radius: 14px;
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
   cursor: pointer;
   font-size: 14px;
@@ -1115,7 +1015,7 @@ h2 {
   align-items: center;
   justify-content: center;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   box-shadow: var(--shadow-md);
 }
 
@@ -1126,7 +1026,7 @@ h2 {
 }
 
 .avatar-text {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 46px;
   font-weight: 900;
 }
@@ -1135,7 +1035,7 @@ h2 {
   padding: 10px 14px;
   border-radius: 14px;
   background: #f9fafb;
-  color: #111827;
+  color: var(--text-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1143,7 +1043,7 @@ h2 {
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   white-space: nowrap;
   transition: all 0.2s ease;
 }
@@ -1168,19 +1068,19 @@ h2 {
   padding: 18px;
   border-radius: 18px;
   background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
 }
 
 .info-item label {
   display: block;
   margin-bottom: 8px;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 700;
 }
 
 .info-value {
-  color: #111827;
+  color: var(--text-primary);
   font-size: 15px;
   font-weight: 600;
   line-height: 1.7;
@@ -1191,16 +1091,16 @@ h2 {
   width: 100%;
   height: 42px;
   padding: 0 12px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 14px;
   background: #ffffff;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 14px;
   outline: none;
 }
 
 .info-input:focus {
-  border-color: #111827;
+  border-color: var(--text-primary);
   box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.08);
 }
 
@@ -1219,7 +1119,7 @@ h2 {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 15px;
   font-weight: 700;
 }

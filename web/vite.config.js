@@ -2,6 +2,7 @@ import { fileURLToPath, URL } from 'node:url'
 
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { courseCatalog } from './course-catalog.js'
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -20,7 +21,7 @@ export default defineConfig(({ mode }) => {
   })
 
   return {
-    plugins: [vue()],
+    plugins: [vue(), courseCatalog()],
     // The only large lazy chunk is the administrator analytics page with the
     // tree-shaken ECharts runtime. It is never loaded by student routes.
     build: {
@@ -32,6 +33,7 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
+      hmr: mode === 'browser-test' ? false : undefined,
       proxy: {
         '/api': proxyOptions(),
         '/resources': proxyOptions(),

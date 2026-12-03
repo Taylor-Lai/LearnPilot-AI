@@ -2,6 +2,7 @@ import request from './request'
 import { userStore } from '../stores/userStore'
 import {
   clearAuthSession,
+  getStoredUserInfo,
   normalizeUserInfo,
   parseAuthResponse,
   saveAuthSession,
@@ -57,44 +58,38 @@ export async function register({ username, email, password }) {
   return getData(res)
 }
 
-export async function getUserInfo() {
-  const res = await request({
-    url: '/api/user/info',
-    method: 'GET',
-  })
+let pendingRead
+let profileRevision = 0
 
-  const data = getData(res)
-  return persistUserInfo(data)
+export function getUserInfo() {
+  const token = localStorage.getItem('token')
+  if (pendingRead?.token === token) return pendingRead.promise
+  const revision = profileRevision
+  const promise = request({ url: '/api/user/info', method: 'GET' })
+    .then((res) => {
+      const account = getData(res)
+      if (localStorage.getItem('token') !== token) return account
+      if (revision !== profileRevision) return getStoredUserInfo() || account
+      return persistUserInfo(account)
+    })
+    .finally(() => {
+      if (pendingRead?.promise === promise) pendingRead = undefined
+    })
+  pendingRead = { token, promise }
+  return promise
 }
 
 export async function updateUserInfo({ nickname, gender, phone, avatar }) {
+  const token = localStorage.getItem('token')
   const res = await request({
     url: '/api/user/info',
     method: 'PUT',
     data: { nickname, gender, phone, avatar },
   })
-
   const data = getData(res)
-  const oldUserInfo = JSON.parse(localStorage.getItem('userInfo') || '{}')
-
-  const merged = normalizeUserInfo({
-    ...oldUserInfo,
-    ...data,
-    nickname: data.nickname ?? nickname ?? oldUserInfo.nickname ?? '',
-    gender: data.gender ?? gender ?? oldUserInfo.gender ?? '',
-    phone: data.phone ?? phone ?? oldUserInfo.phone ?? '',
-    avatar: data.avatar ?? avatar ?? oldUserInfo.avatar ?? '',
-  })
-
-  localStorage.setItem('userInfo', JSON.stringify(merged))
-  window.dispatchEvent(new Event('userInfoUpdated'))
-
-  const token = localStorage.getItem('token')
-  if (token) {
-    userStore.updateUserInfo({ ...merged, token })
-  }
-
-  return merged
+  if (localStorage.getItem('token') !== token) return data
+  profileRevision++
+  return persistUserInfo({ ...getStoredUserInfo(), nickname, gender, phone, avatar, ...data })
 }
 
 export function logout() {

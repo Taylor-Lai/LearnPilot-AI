@@ -100,19 +100,20 @@ export function buildStatistics(pathItems, pathTotal, evaluationItems, evaluatio
   const evaluations = Array.isArray(evaluationItems) ? evaluationItems : []
   const progressValues = paths.map((item) => Number(item.progress) || 0)
   const scores = evaluations
+    .filter((item) => item.score != null)
     .map((item) => Number(item.score))
     .filter((value) => Number.isFinite(value))
 
   return {
     learningPathCount: Number(pathTotal) || paths.length,
-    completedPathCount: paths.filter((item) => item.status === 'completed').length,
+    completedPathCount: paths.filter((item) => item.progress === 100 || item.status === 'completed').length,
     averagePathProgress: progressValues.length
       ? Math.round(progressValues.reduce((sum, value) => sum + value, 0) / progressValues.length)
-      : 0,
+      : null,
     evaluationCount: Number(evaluationTotal) || evaluations.length,
     averageScore: scores.length
       ? Math.round((scores.reduce((sum, value) => sum + value, 0) / scores.length) * 10) / 10
-      : 0,
+      : null,
     producerTaskCount: Number(producerTaskCount) || 0,
   }
 }

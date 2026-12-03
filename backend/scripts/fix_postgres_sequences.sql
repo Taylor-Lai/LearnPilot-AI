@@ -33,6 +33,9 @@ DECLARE
   tables text[] := ARRAY[
     'user',
     'course',
+    'authored_course',
+    'course_publication',
+    'publication_item',
     'knowledge_point',
     'course_resource',
     'resource_center',
@@ -55,7 +58,8 @@ DECLARE
     'question',
     'student_answer',
     'feedback_event',
-    'chat_message'
+    'chat_message',
+    'tutor_turn'
   ];
 BEGIN
   FOREACH tbl IN ARRAY tables
@@ -97,6 +101,9 @@ DECLARE
   tables text[] := ARRAY[
     'user',
     'course',
+    'authored_course',
+    'course_publication',
+    'publication_item',
     'knowledge_point',
     'course_resource',
     'resource_center',
@@ -119,7 +126,8 @@ DECLARE
     'question',
     'student_answer',
     'feedback_event',
-    'chat_message'
+    'chat_message',
+    'tutor_turn'
   ];
 BEGIN
   RAISE NOTICE 'table_name | sequence_name | max_id | last_value | is_called | sequence_ok';

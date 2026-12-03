@@ -49,9 +49,9 @@ class ProductionApiTest(unittest.TestCase):
                     id=1,
                     course_id=1,
                     knowledge_point_id=1,
-                    question_type="short_answer",
-                    stem="卷积核的主要作用是什么？",
-                    answer="提取局部特征",
+                    question_type="single_choice",
+                    stem="卷积核的主要作用是什么？\nA. 提取局部特征\nB. 存储标签",
+                    answer="A",
                     explanation="卷积核通过局部感受野提取空间特征。",
                     difficulty=0.4,
                     source="test",
@@ -151,7 +151,7 @@ class ProductionApiTest(unittest.TestCase):
             created = self.client.post(
                 "/producer/task",
                 headers=owner_headers,
-                json={"topic": "卷积神经网络", "requirement": "面向初学者", "types": ["lecture", "exercise"]},
+                json={"topic": "卷积神经网络", "requirement": "面向初学者", "types": ["lecture", "exercise", "video"]},
             )
         self.assertEqual(created.status_code, 200)
         task_id = created.json()["task_id"]
@@ -293,6 +293,28 @@ class ProductionApiTest(unittest.TestCase):
         completed = self.client.get(f"/producer/task/{task_id}", headers=headers)
         self.assertEqual(completed.json()["status"], "completed")
         self.assertEqual(completed.json()["progress"], 100)
+        output = self.client.get(f"/producer/result/{task_id}", headers=headers).json()["result"]
+        self.assertEqual(output["requested_types"], ["lecture", "exercise"])
+        self.assertEqual([row["type"] for row in output["delivery_checks"] if row["passed"]], ["lecture", "exercise"])
+        self.assertTrue(output["lecture"]["content"])
+        self.assertTrue(output["exercises"])
+        for omitted in ("videos", "mind_map", "reading", "datasets", "roadmap", "code_examples"):
+            self.assertNotIn(omitted, output)
+
+        from io import BytesIO
+
+        from docx import Document
+        from pptx import Presentation
+
+        document = self.client.get(f"/producer/export/{task_id}?format=docx", headers=headers)
+        document_text = [p.text for p in Document(BytesIO(document.content)).paragraphs]
+        slides = self.client.get(f"/producer/export/{task_id}?format=pptx", headers=headers)
+        slide_titles = [s.shapes.title.text for s in Presentation(BytesIO(slides.content)).slides]
+        for headings in (document_text, slide_titles):
+            self.assertIn("课程讲义", headings)
+            self.assertIn("练习与答案", headings)
+            for omitted in ("知识结构", "代码练习", "视频与分镜", "数据集", "拓展阅读", "学习路线"):
+                self.assertNotIn(omitted, headings)
         self.assertEqual(self.client.post(f"/producer/task/{task_id}/cancel", headers=headers).status_code, 409)
         self.assertEqual(self.client.post(f"/producer/task/{task_id}/retry", headers=headers).status_code, 409)
 
@@ -361,7 +383,7 @@ class ProductionApiTest(unittest.TestCase):
             headers=headers,
             json={
                 "course_id": 1,
-                "answers": [{"question_id": 1, "answer": "提取局部特征", "elapsed_seconds": 12}],
+                "answers": [{"question_id": 1, "answer": "A", "elapsed_seconds": 12}],
                 "study_minutes": 5,
             },
         )
@@ -383,6 +405,153 @@ class ProductionApiTest(unittest.TestCase):
             200,
         )
         self.assertEqual(self.client.get("/api/v1/evaluations/history").status_code, 401)
+
+    def test_studio_course_scope_survives_retry_and_filters_sources(self) -> None:
+        from backend.app.models import CourseResource
+
+        account = self.client.post(
+            "/api/auth/register",
+            json={
+                "username": "scopedstudio",
+                "email": "scopedstudio@example.com",
+                "password": "secret123",
+            },
+        ).json()
+        headers = {"Authorization": "Bearer " + account["access_token"]}
+        with self.Session() as db:
+            db.add(Course(id=2, name="逻辑学"))
+            db.add_all(
+                [
+                    CourseResource(
+                        id=10,
+                        course_id=2,
+                        title="论证工作页",
+                        content="从前提推出结论。",
+                        resource_type="document",
+                        status="published",
+                        resource_metadata={"knowledge_points": ["演绎推理"]},
+                    ),
+                    CourseResource(
+                        id=11,
+                        course_id=1,
+                        title="演绎推理",
+                        content="其他课程的材料",
+                        resource_type="document",
+                        status="published",
+                    ),
+                    CourseResource(
+                        id=12,
+                        course_id=2,
+                        title="演绎推理",
+                        content="未发布的材料",
+                        resource_type="document",
+                        status="draft",
+                    ),
+                ]
+            )
+            db.commit()
+
+        request = {"course_id": 2, "topic": "演绎推理", "types": ["lecture", "reading", "dataset", "video"]}
+        with patch("backend.app.api.producer._enqueue_producer_task", return_value=True):
+            created = self.client.post("/producer/task", headers=headers, json=request)
+        self.assertEqual(created.status_code, 200, created.text)
+        task = created.json()["task_id"]
+        with patch("backend.app.api.producer._cancel_queued_job"):
+            self.assertEqual(self.client.post(f"/producer/task/{task}/cancel", headers=headers).status_code, 200)
+        with (
+            patch("backend.app.api.producer._matching_resources", side_effect=AssertionError("public read")),
+            patch("backend.app.api.producer._enqueue_producer_task", return_value=False),
+            patch("backend.app.api.producer.MLServiceClient.generate", return_value={}) as generate,
+        ):
+            self.assertEqual(self.client.post(f"/producer/task/{task}/retry", headers=headers).status_code, 200)
+            sent = generate.call_args.args[0]
+            self.assertEqual(sent["course_context"]["course_id"], 2)
+            self.assertEqual(sent["course_context"]["course_name"], "逻辑学")
+            self.assertEqual([row["resource_id"] for row in sent["resources"]], ["course_resource:10"])
+            result = self.client.get(f"/producer/result/{task}", headers=headers).json()["result"]
+            self.assertEqual((result["course_id"], result["course_name"]), (2, "逻辑学"))
+            self.assertEqual([row["id"] for row in result["reused_resources"]], [10])
+            self.assertEqual(result["reused_resources"][0]["reader_url"], "/resources?course=2&open=10")
+            self.assertIn("从前提推出结论", result["lecture"]["content"])
+            self.assertEqual(result["datasets"], [])
+            self.assertTrue(all(item["generated"] for item in result["videos"]))
+            self.assertEqual(self.client.get("/producer/tasks", headers=headers).json()["items"][0]["course_id"], 2)
+            self.assertEqual(self.client.get(f"/producer/task/{task}", headers=headers).json()["course_id"], 2)
+            unmatched = self.client.post("/producer/task", headers=headers, json={**request, "topic": "潮汐锁定"})
+            self.assertEqual(unmatched.status_code, 200)
+            self.assertEqual(generate.call_args.args[0]["resources"], [])
+            self.assertEqual(
+                self.client.post("/producer/task", headers=headers, json={**request, "course_id": 99999}).status_code,
+                404,
+            )
+
+    def test_open_responses_are_private_reference_practice_and_never_infer_mastery(self) -> None:
+        from backend.app.models import EvaluationResult, FeedbackEvent, StudentAnswer, StudentProfile
+
+        def register(name):
+            auth = self.client.post(
+                "/api/auth/register", json={"username": name, "email": name + "@example.com", "password": "secret123"}
+            ).json()
+            return {"Authorization": "Bearer " + auth["access_token"]}, auth["user"]["id"]
+
+        headers, owner_id = register("peastraining")
+        other, _ = register("otherlearner")
+        with self.Session() as db:
+            db.add(
+                Question(
+                    id=4,
+                    course_id=1,
+                    knowledge_point_id=1,
+                    question_type="short_answer",
+                    stem="用 PEAS 描述校园配送机器人。",
+                    answer="应分别说明绩效指标、环境、执行器和传感器。",
+                    explanation="举例说明这四个要素。",
+                )
+            )
+            db.commit()
+        url = "/api/v1/courses/1/assessment/questions"
+        self.assertEqual([q["id"] for q in self.client.get(url, headers=headers).json()], [1])
+        references = self.client.get(url + "?mode=reference", headers=headers).json()
+        self.assertEqual([q["id"] for q in references], [4])
+        self.assertNotIn("answer", references[0])
+        for text in ["绩效指标", "准时率和安全性、校园路网与行人、驱动轮与货箱、摄像头和距离传感器"]:
+            response = self.client.post(
+                "/api/v1/evaluations/submit",
+                headers=headers,
+                json={"course_id": 1, "answers": [{"question_id": 4, "answer": text}]},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            result = response.json()
+            self.assertIsNone(result["evaluation_id"])
+            self.assertIsNone(result["score"])
+            self.assertIsNone(result["mastery_score"])
+            self.assertIsNone(result["adaptation"])
+            self.assertEqual(result["wrong_items"], [])
+            self.assertEqual(result["reference_items"][0]["user_answer"], text)
+        with self.Session() as db:
+            self.assertEqual(db.query(StudentAnswer).filter_by(user_id=owner_id, correct=None, score=None).count(), 2)
+            for model in [StudentProfile, FeedbackEvent, EvaluationResult]:
+                self.assertEqual(db.query(model).filter_by(user_id=owner_id).count(), 0)
+        claimed = self.client.post(
+            "/api/v1/evaluations/submit", headers=headers, json={"course_id": 1, "correct_count": 10, "total_count": 10}
+        )
+        self.assertEqual(claimed.status_code, 422)
+        history_url = "/api/v1/evaluations/history"
+        self.assertEqual(len(self.client.get(history_url, headers=headers).json()["reference_items"]), 2)
+        self.assertEqual(self.client.get(history_url, headers=other).json()["reference_items"], [])
+        result = self.client.post(
+            "/api/v1/evaluations/submit",
+            headers=headers,
+            json={
+                "course_id": 1,
+                "answers": [{"question_id": 4, "answer": "绩效指标"}, {"question_id": 1, "answer": "A"}],
+            },
+        ).json()
+        self.assertEqual((result["total_count"], result["correct_count"], result["score"]), (1, 1, 100))
+        self.assertEqual(result["wrong_items"], [])
+        detail = self.client.get(f"/api/v1/evaluations/{result['evaluation_id']}", headers=headers).json()
+        self.assertEqual(detail["reference_items"], result["reference_items"])
+        self.assertEqual(self.client.get(url + "?retry_question_id=4", headers=headers).status_code, 404)
 
     def test_failed_assessment_reduces_neutral_mastery(self) -> None:
         account = self.client.post(
@@ -408,6 +577,92 @@ class ProductionApiTest(unittest.TestCase):
         self.assertLess(adaptation["after_mastery"]["CNN"], 0.5)
         self.assertLess(adaptation["mastery_delta"]["CNN"], 0)
         self.assertIn("CNN", adaptation["weak_points"])
+
+    def test_targeted_practice_and_path_application(self) -> None:
+        from backend.app.models import CourseResource, LearningPathNode, StudentAnswer
+
+        def register(name):
+            result = self.client.post("/api/auth/register", json={
+                "username": name, "email": name + "@example.com", "password": "secret123"
+            }).json()
+            return {"Authorization": "Bearer " + result["access_token"]}, result["user"]["id"]
+
+        owner, user_id = register("practice_owner")
+        visitor, _ = register("practice_visitor")
+        with self.Session() as db:
+            db.add_all([
+                Course(id=2, name="统计学"),
+                KnowledgePoint(id=2, course_id=1, name="概率"),
+                Question(id=2, course_id=1, knowledge_point_id=2, question_type="true_false",
+                         stem="概率属于零至一的闭区间吗？", answer="正确", difficulty=0.3),
+                CourseResource(id=20, course_id=1, knowledge_point_id=1, title="卷积讲义", content="局部窗口",
+                               resource_type="lecture", source_type="catalog", version="v1"),
+                LearningPath(id=22, user_id=user_id, course_id=1, title="机器学习", goal="掌握方法"),
+                LearningPathNode(id=8, path_id=22, step_order=1, title="入门", objective="回顾", status="completed"),
+                LearningPathNode(id=9, path_id=22, step_order=2, title="概率", objective="概率练习"),
+                LearningPathNode(id=10, path_id=22, step_order=3, title="CNN", objective="卷积练习"),
+            ])
+            db.commit()
+        questions = "/api/v1/courses/1/assessment/questions"
+        changes = {"title": "本周复习", "goal": "完成概率和 CNN 的练习"}
+        self.assertEqual(self.client.patch("/path/22", headers=visitor, json=changes).status_code, 403)
+        self.assertEqual(self.client.patch("/path/22", headers=owner, json=changes).json()["title"], "本周复习")
+        self.assertEqual(self.client.get("/path/detail?pathId=22", headers=owner).json()["goal"], changes["goal"])
+        self.assertEqual(self.client.get(questions + "?path_id=22", headers=visitor).status_code, 404)
+        self.assertEqual(self.client.get("/api/v1/courses/2/assessment/questions?path_id=22", headers=owner).status_code, 422)
+        submission = {"path_id": 22, "course_id": 1, "answers": [
+            {"question_id": 1, "answer": "未知", "elapsed_seconds": 12},
+            {"question_id": 2, "answer": "true", "elapsed_seconds": 4},
+        ]}
+        self.assertEqual(self.client.post("/api/v1/evaluations/submit", json=submission, headers=visitor).status_code, 404)
+        submitted = self.client.post("/api/v1/evaluations/submit", json=submission, headers=owner)
+        self.assertEqual(submitted.status_code, 200, submitted.text)
+        result = submitted.json()
+        self.assertEqual(result["correct_count"], 1)
+        scores = result["adaptation"]["after_mastery"]
+        self.assertLess(scores["CNN"], scores["概率"])
+        self.assertEqual(result["wrong_items"][0]["knowledge_point"], "CNN")
+        resources = result["adaptation"]["recommended_resources"]
+        self.assertEqual(self.client.get(resources[0]["url"], headers=owner).json()["content"], "局部窗口")
+        retry = self.client.get(questions + "?retry_question_id=1", headers=owner).json()
+        self.assertEqual([item["knowledge_point"] for item in retry], ["CNN"])
+        with self.Session() as db:
+            db.add(Question(id=3, course_id=1, knowledge_point_id=1, question_type="true_false",
+                            stem="卷积权重在空间位置间共享。", answer="正确", difficulty=0.6))
+            db.commit()
+        retry = self.client.get(questions + "?retry_question_id=1&limit=1", headers=owner).json()
+        self.assertEqual([item["id"] for item in retry], [3])
+        self.assertEqual(self.client.get(questions + "?retry_question_id=1", headers=visitor).status_code, 404)
+        url = f"/api/v1/evaluations/{result['evaluation_id']}/apply"
+        self.assertEqual(self.client.post(url, headers=visitor).status_code, 404)
+        self.assertTrue(self.client.post(url, headers=owner).json()["applied"])
+        self.assertTrue(self.client.post(url, headers=owner).json()["applied"])
+        with self.Session() as db:
+            nodes = db.query(LearningPathNode).filter_by(path_id=22).order_by(LearningPathNode.step_order).all()
+            self.assertEqual([node.id for node in nodes], [8, 10, 9])
+            self.assertEqual(nodes[0].status, "completed")
+            self.assertEqual(db.query(StudentAnswer).filter_by(user_id=user_id, question_id=1).one().elapsed_seconds, 12)
+
+    def test_imported_multiple_choice_options_survive_grading(self) -> None:
+        import json
+
+        teacher = self.client.post("/api/auth/login", json={"email": "teacher1@example.com", "password": "secret123"})
+        headers = {"Authorization": "Bearer " + teacher.json()["access_token"]}
+        question = {"type": "multiple_choice", "stem": "请选择两个监督学习任务",
+                    "options": ["分类", "聚类", "回归"], "answer": ["分类", "回归"]}
+        imported = self.client.post("/api/v1/courses/1/resources/import", headers=headers, json={
+            "filename": "练习.json", "source_type": "question_json", "content": json.dumps({"questions": [question]})
+        })
+        self.assertEqual(imported.status_code, 200, imported.text)
+        questions = self.client.get("/api/v1/courses/1/assessment/questions", headers=headers).json()
+        item = next(q for q in questions if q["question_type"] == "multiple_choice")
+        self.assertEqual(item["stem"], question["stem"])
+        self.assertNotIn("answer", item)
+        self.assertEqual([o["text"] for o in item["options"]], question["options"])
+        graded = self.client.post("/api/v1/evaluations/submit", headers=headers, json={"course_id": 1, "answers": [
+            {"question_id": item["id"], "answer": "C,A"}
+        ]})
+        self.assertEqual(graded.json()["correct_count"], 1)
 
     def test_feedback_and_platform_settings_are_persisted(self) -> None:
         created = self.client.post(

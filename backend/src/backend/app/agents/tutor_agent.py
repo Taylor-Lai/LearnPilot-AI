@@ -15,3 +15,6 @@ class TutorAgent:
         evidence: list[dict] | None = None,
     ) -> dict:
         return self.llm.tutor_answer(question, profile, history, evidence)
+
+    def stream(self, question: str, profile: dict | None, history: list[str], evidence: list[dict]):
+        return self.llm.tutor_stream(question, profile, history, evidence)

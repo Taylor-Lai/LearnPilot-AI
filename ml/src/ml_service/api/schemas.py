@@ -105,6 +105,7 @@ class GenerateRequest(BaseModel):
 class FeedbackRequest(BaseModel):
     student: StudentRequest
     feedback_events: list[InteractionEventRequest]
+    path_only: bool = False
     top_k: int = Field(default=6, ge=1, le=20)
     resources: list[ResourceRequest] | None = None
     knowledge_graph: list[KnowledgeNodeRequest] | None = None

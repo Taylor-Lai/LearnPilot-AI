@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
@@ -23,8 +23,15 @@ from backend.app.models import (
     SystemFeedback,
     User,
 )
+from backend.app.services.platform_settings import (
+    PlatformPreferences,
+    deployment_info,
+    public_preferences,
+    save_preferences,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+public_router = APIRouter(prefix="/api/platform", tags=["platform"])
 
 
 class RoleUpdateRequest(BaseModel):
@@ -311,7 +318,7 @@ def statistics(
     db: Session = Depends(get_db),
     _: User = Depends(_require_admin),
 ) -> dict:
-    today = datetime.now().date()
+    today = datetime.now(UTC).date()
     today_start = datetime.combine(today, time.min)
     seven_days_start = datetime.combine(today - timedelta(days=6), time.min)
 
@@ -470,27 +477,23 @@ def delete_system_feedback(
     return {"success": True, "id": feedback_id}
 
 
+@public_router.get("/settings")
+def public_settings(db: Session = Depends(get_db)) -> dict:
+    return public_preferences(db.get(PlatformSetting, 1))
+
+
 @router.get("/settings")
 def get_platform_settings(
     db: Session = Depends(get_db),
     _: User = Depends(_require_admin),
 ) -> dict:
-    item = db.get(PlatformSetting, 1)
-    return item.settings_json if item else {}
+    return {**public_preferences(db.get(PlatformSetting, 1)), "deployment": deployment_info()}
 
 
 @router.put("/settings")
 def update_platform_settings(
-    payload: dict,
+    payload: PlatformPreferences,
     db: Session = Depends(get_db),
     _: User = Depends(_require_admin),
 ) -> dict:
-    item = db.get(PlatformSetting, 1)
-    if item is None:
-        item = PlatformSetting(id=1, settings_json=dict(payload))
-    else:
-        item.settings_json = dict(payload)
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return item.settings_json
+    return {**save_preferences(db, payload), "deployment": deployment_info()}

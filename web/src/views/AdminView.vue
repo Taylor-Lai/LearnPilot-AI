@@ -5,13 +5,11 @@
 
       <!-- 右侧内容区域 -->
       <main class="main-content">
+        <p v-if="notice" class="admin-notice" role="status">{{ notice }}</p>
         <!-- 返回首页按钮和工具栏 -->
         <section class="toolbar-card">
           <div class="toolbar-left">
-            <button class="ui-back-link" @click="goHome">
-              ← 返回首页
-            </button>
-            <div class="section-title">用户管理</div>
+            <h1 class="section-title">用户管理</h1>
             <div class="toolbar-subtitle">
               支持按用户名、邮箱、昵称、角色与账号状态筛选
             </div>
@@ -222,7 +220,6 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import AdminSidebar from '../components/admin/AdminSidebar.vue'
 import '../styles/admin-layout.css'
 import { userStore } from '../stores/userStore'
@@ -234,11 +231,9 @@ import {
   updateAdminUserRole,
 } from '../api/admin'
 
-const router = useRouter()
 
-const goHome = () => {
-  router.push('/')
-}
+
+const notice = ref('')
 
 const loading = ref(false)
 const detailLoading = ref(false)
@@ -328,7 +323,7 @@ const getUserPage = async () => {
     if (data.pageSize) queryForm.pageSize = Number(data.pageSize)
   } catch (error) {
     console.error('获取用户列表失败：', error)
-    alert(error.message || '获取用户列表失败')
+    notice.value = error.message || '获取用户列表失败'
   } finally {
     loading.value = false
   }
@@ -384,7 +379,7 @@ const handleDetail = async (id) => {
     currentUser.value = normalizeUser(data.user ?? data)
   } catch (error) {
     console.error('获取用户详情失败：', error)
-    alert(error.message || '获取用户详情失败')
+    notice.value = error.message || '获取用户详情失败'
     detailVisible.value = false
   } finally {
     detailLoading.value = false
@@ -405,12 +400,12 @@ const handleToggleAdminRole = async () => {
   adminRoleLoading.value = true
   try {
     const res = await updateAdminUserRole(currentUser.value.id, targetIsAdmin)
-    alert(`${tipText}成功`)
+    notice.value = `${tipText}成功`
     currentUser.value = normalizeUser(res.user ?? currentUser.value)
     await Promise.all([getUserPage(), getStatistics()])
   } catch (error) {
     console.error('设置管理员失败：', error)
-    alert(error.message || `${tipText}失败`)
+    notice.value = error.message || `${tipText}失败`
   } finally {
     adminRoleLoading.value = false
   }
@@ -422,7 +417,7 @@ const handleDelete = async (id) => {
   if (!confirmed) return
   try {
     await deleteAdminUser(id)
-    alert('删除成功')
+    notice.value = '删除成功'
     if (userList.value.length === 1 && queryForm.page > 1) {
       queryForm.page -= 1
     }
@@ -432,7 +427,7 @@ const handleDelete = async (id) => {
     await Promise.all([getUserPage(), getStatistics()])
   } catch (error) {
     console.error('删除用户失败：', error)
-    alert(error.message || '删除用户失败')
+    notice.value = error.message || '删除用户失败'
   }
 }
 
@@ -460,7 +455,7 @@ onMounted(() => {
   margin-top: 8px;
   font-size: 14px;
   line-height: 1.8;
-  color: #4b5563;
+  color: var(--text-secondary);
 }
 
 .toolbar-right {
@@ -474,7 +469,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 12px;
   overflow: hidden;
 }
@@ -487,7 +482,7 @@ onMounted(() => {
   padding: 0 14px;
   background: transparent;
   font-size: 14px;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .search-btn,
@@ -502,7 +497,7 @@ onMounted(() => {
   padding: 0 18px;
   border: none;
   cursor: pointer;
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
   font-size: 14px;
   font-weight: 700;
@@ -514,11 +509,11 @@ onMounted(() => {
   min-width: 120px;
   padding: 0 12px;
   border-radius: 12px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   background: #ffffff;
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--text-primary);
   cursor: pointer;
 }
 
@@ -538,7 +533,7 @@ onMounted(() => {
 
 .table-tip {
   font-size: 14px;
-  color: #4b5563;
+  color: var(--text-secondary);
   font-weight: 600;
 }
 
@@ -557,17 +552,17 @@ onMounted(() => {
   text-align: left;
   padding: 14px 12px;
   background: #f9fafb;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 700;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--border-default);
 }
 
 .user-table tbody td {
   padding: 14px 12px;
   font-size: 14px;
-  color: #111827;
-  border-bottom: 1px solid #f3f4f6;
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--bg-muted);
   vertical-align: middle;
 }
 
@@ -620,9 +615,9 @@ onMounted(() => {
   height: 26px;
   padding: 0 10px;
   border-radius: 999px;
-  background: #f3f4f6;
-  border: 1px solid #e5e7eb;
-  color: #111827;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-default);
+  color: var(--text-primary);
   font-size: 12px;
   font-weight: 700;
 }
@@ -639,7 +634,7 @@ onMounted(() => {
   min-height: 28px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
@@ -647,7 +642,7 @@ onMounted(() => {
 
 .status-badge.normal {
   background: #f9fafb;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .status-badge.disabled {
@@ -681,9 +676,9 @@ onMounted(() => {
   cursor: pointer;
   font-size: 13px;
   font-weight: 700;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   background: #ffffff;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .action-btn.detail {
@@ -718,11 +713,11 @@ onMounted(() => {
   padding: 0 14px;
   border-radius: 10px;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   cursor: pointer;
   font-size: 14px;
   font-weight: 700;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .page-btn:disabled,
@@ -751,7 +746,7 @@ onMounted(() => {
 .dialog-card {
   width: min(720px, 100%);
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 18px;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.16);
   overflow: hidden;
@@ -768,7 +763,7 @@ onMounted(() => {
 .dialog-title {
   font-size: 22px;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .dialog-subtitle {
@@ -780,7 +775,7 @@ onMounted(() => {
 .close-btn {
   width: 36px;
   height: 36px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 50%;
   background: #f9fafb;
   cursor: pointer;
@@ -803,7 +798,7 @@ onMounted(() => {
   align-items: center;
   gap: 14px;
   padding-bottom: 18px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--border-default);
 }
 
 .detail-avatar {
@@ -813,7 +808,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
   font-size: 22px;
   font-weight: 800;
@@ -822,7 +817,7 @@ onMounted(() => {
 .detail-name {
   font-size: 22px;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .detail-role {
@@ -845,7 +840,7 @@ onMounted(() => {
   padding: 14px;
   border-radius: 12px;
   background: #f9fafb;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
 }
 
 .detail-label {
@@ -856,7 +851,7 @@ onMounted(() => {
 
 .detail-value {
   font-size: 14px;
-  color: #111827;
+  color: var(--text-primary);
   line-height: 1.6;
   word-break: break-word;
 }
@@ -880,14 +875,14 @@ onMounted(() => {
 
 .primary-btn {
   border: none;
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
 }
 
 .secondary-btn {
   background: #ffffff;
-  color: #111827;
-  border: 1px solid #e5e7eb;
+  color: var(--text-primary);
+  border: 1px solid var(--border-default);
 }
 
 @media (max-width: 1024px) {

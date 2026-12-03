@@ -4,6 +4,7 @@ export function createTask(data) {
   return request({
     url: '/producer/task',
     method: 'POST',
+    timeout: 180000,
     data,
   })
 }
@@ -33,15 +34,19 @@ export function retryTask(taskId) {
   return request({
     url: `/producer/task/${taskId}/retry`,
     method: 'POST',
+    timeout: 180000,
   })
 }
 
 export async function downloadTaskExport(taskId, format = 'docx') {
   const host = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
   const token = localStorage.getItem('token')
-  const response = await fetch(`${host}/producer/export/${encodeURIComponent(taskId)}?format=${encodeURIComponent(format)}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  })
+  const response = await fetch(
+    `${host}/producer/export/${encodeURIComponent(taskId)}?format=${encodeURIComponent(format)}`,
+    {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    },
+  )
   if (!response.ok) {
     let message = `导出失败（HTTP ${response.status}）`
     try {

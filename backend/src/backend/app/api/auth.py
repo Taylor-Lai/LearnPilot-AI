@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from backend.app.core.database import get_db
 from backend.app.core.security import create_access_token, get_current_user, hash_password, verify_password
 from backend.app.models import User
+from backend.app.services.platform_settings import require_features
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -52,7 +53,7 @@ def _clean_email(email: str) -> str:
     return cleaned
 
 
-@router.post("/register")
+@router.post("/register", dependencies=[Depends(require_features("allowRegister"))])
 def register(payload: AuthCompatRegisterRequest, db: Session = Depends(get_db)) -> dict:
     email = _clean_email(payload.email)
     username = payload.username.strip()

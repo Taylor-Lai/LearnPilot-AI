@@ -6,6 +6,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("LEARNPILOT_LLM_MODE", "template")
 
@@ -464,6 +465,21 @@ class RagAndGenerationTest(unittest.TestCase):
 
 @unittest.skipIf(TestClient is None, "FastAPI test client is not installed")
 class ApiTest(unittest.TestCase):
+    def test_explicit_empty_course_does_not_load_demo_catalog(self) -> None:
+        response = TestClient(app).post("/path", json={
+            "student": {"student_id": "empty"}, "knowledge_graph": [], "resources": []
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["learning_path"], [])
+        self.assertEqual(response.json()["knowledge_graph"], [])
+
+    def test_path_planning_skips_resource_generation(self) -> None:
+        with patch.object(GenerationEvaluationAgent, "generate_cards", side_effect=AssertionError("unexpected generation")):
+            response = TestClient(app).post("/path", json={"student": {"student_id": "path", "diagnostics": {"循环": 0.2}}})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["learning_path"])
+        self.assertEqual(set(response.json()), {"profile", "knowledge_graph", "learning_path", "agent_traces"})
+
     def test_recommend_endpoint_validates_and_returns_profile(self) -> None:
         client = TestClient(app)
         response = client.post(

@@ -72,7 +72,7 @@ class ResourceGenerateResponse(BaseModel):
 
 
 class PathPlanRequest(BaseModel):
-    user_id: int = 1
+    user_id: int | None = None
     course_id: int | None = 1
     goal: str
     weak_points: list[str] = []
@@ -96,6 +96,9 @@ class PathPlanResponse(BaseModel):
 
 
 class TutorAskRequest(BaseModel):
+    resource_id: int | None = Field(default=None, gt=0)
+    replace_turn_id: int | None = Field(default=None, gt=0)
+    history_revision: str | None = Field(default=None, max_length=32)
     user_id: int | None = None
     course_id: int | None = None
     question: str
@@ -104,6 +107,7 @@ class TutorAskRequest(BaseModel):
 
 
 class TutorAskResponse(BaseModel):
+    turn_id: int | None = None
     answer: str
     hints: list[str]
     next_action: str
@@ -126,16 +130,14 @@ class EvaluationSubmitRequest(BaseModel):
     user_id: int | None = None
     course_id: int | None = None
     path_id: int | None = None
-    correct_count: int | None = Field(default=None, ge=0)
-    total_count: int | None = Field(default=None, gt=0)
-    answers: list[AssessmentAnswer] = []
+    answers: list[AssessmentAnswer] = Field(min_length=1)
     completed_resource_count: int = Field(ge=0, default=0)
     study_minutes: int = Field(ge=0, default=0)
 
 
 class EvaluationSubmitResponse(BaseModel):
     evaluation_id: int | None = None
-    mastery_score: float
+    mastery_score: float | None
     feedback: str
     profile_update: dict
     path_adjustment: str | None = None
@@ -146,6 +148,7 @@ class EvaluationSubmitResponse(BaseModel):
     correct_count: int | None = None
     total_count: int | None = None
     wrong_items: list[dict] = []
+    reference_items: list[dict] = []
 
 
 class LearningStartRequest(BaseModel):
@@ -188,6 +191,8 @@ class CourseResourceOut(BaseModel):
     resource_type: str
     content: str
     source: str | None = None
+    source_name: str | None = None
+    source_url: str | None = None
     source_type: str
     status: str
     version: str
@@ -209,6 +214,7 @@ class AssessmentQuestionOut(BaseModel):
     id: int
     course_id: int
     knowledge_point_id: int | None = None
+    knowledge_point: str | None = None
     question_type: str
     stem: str
     options: list = []

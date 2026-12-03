@@ -6,11 +6,8 @@
       <main ref="mainContentRef" class="main-content">
         <section class="overview-header card">
           <div class="overview-left">
-            <button class="ui-back-link admin-back-link" @click="goHome">
-              ← 返回首页
-            </button>
-            <p class="eyebrow">AI Learning Dashboard</p>
-            <div class="section-title">学习多智能体系统数据总览</div>
+
+            <h1 class="section-title">学习多智能体系统数据总览</h1>
             <div class="section-subtitle">
               展示平台用户、学习路径、评测、资源生成与学习资源的真实统计数据
             </div>
@@ -47,7 +44,7 @@
           </div>
 
           <div class="stat-card card">
-            <div class="stat-label">Producer 任务总数</div>
+            <div class="stat-label">生成任务总数</div>
             <div class="stat-value">{{ formatKpi(overview.producerTaskCount) }}</div>
             <div class="stat-meta">成功率 {{ formatRate(overview.producerSuccessRate) }}</div>
           </div>
@@ -64,7 +61,7 @@
 
           <div class="three-charts-row">
             <div class="chart-card card">
-              <div class="card-title">Producer 任务状态分布</div>
+              <div class="card-title">生成任务状态分布</div>
               <div v-if="hasProducerData" ref="pieChartRef" class="chart-box pie-chart-box"></div>
               <div v-else class="chart-empty">暂无数据</div>
             </div>
@@ -86,10 +83,9 @@
         <section class="table-card card">
           <div class="table-head">
             <div>
-              <p class="eyebrow">Business Summary</p>
+
               <div class="section-title">核心业务数据汇总</div>
             </div>
-            <div class="table-tip">基于 overview 真实统计</div>
           </div>
 
           <div class="table-wrap">
@@ -114,7 +110,7 @@
                       class="status-badge"
                       :class="item.hasData ? 'active' : 'stable'"
                     >
-                      {{ item.hasData ? '运行正常' : '暂无数据' }}
+                      {{ item.hasData ? '已有记录' : '暂无数据' }}
                     </span>
                   </td>
                 </tr>
@@ -129,7 +125,6 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { BarChart, LineChart, PieChart } from 'echarts/charts'
 import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import { init, use } from 'echarts/core'
@@ -140,7 +135,6 @@ import { getAdminStatistics } from '../api/admin'
 
 use([BarChart, LineChart, PieChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
 
-const router = useRouter()
 
 const mainContentRef = ref(null)
 const trendChartRef = ref(null)
@@ -195,7 +189,7 @@ let resourceChart = null
 let mainResizeObserver = null
 let animationFrameId = null
 
-const chartColors = ['#111827', '#4b5563', '#6b7280', '#9ca3af', '#d1d5db']
+const chartColors = ['#166454', '#ac812e', '#4e8790', '#829765', '#c4ad85']
 
 const trendRangeText = computed(() => {
   if (!trends.dates.length) return ''
@@ -271,9 +265,6 @@ const summaryRows = computed(() => {
   }))
 })
 
-const goHome = () => {
-  router.push('/')
-}
 
 const formatKpi = (value) => {
   if (!dataLoaded.value && loading.value) return '—'
@@ -549,7 +540,7 @@ onBeforeUnmount(() => {
   position: relative;
   overflow: hidden;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 18px;
   padding: 28px;
   box-shadow: var(--shadow-md);
@@ -568,20 +559,11 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.eyebrow {
-  margin: 0 0 10px;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #111827;
-}
-
 .section-title {
   font-size: 22px;
   line-height: 1.35;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .section-subtitle {
@@ -589,14 +571,14 @@ onBeforeUnmount(() => {
   max-width: 760px;
   line-height: 1.8;
   font-size: 14px;
-  color: #4b5563;
+  color: var(--text-secondary);
 }
 
 .date-tip {
   font-size: 13px;
   color: #374151;
-  background: #f3f4f6;
-  border: 1px solid #e5e7eb;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-default);
   padding: 10px 14px;
   border-radius: 999px;
   font-weight: 600;
@@ -625,10 +607,10 @@ onBeforeUnmount(() => {
 .retry-btn {
   height: 36px;
   padding: 0 14px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 10px;
   background: #ffffff;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 700;
   cursor: pointer;
@@ -641,7 +623,7 @@ onBeforeUnmount(() => {
 
 .loading-banner {
   text-align: center;
-  color: #4b5563;
+  color: var(--text-secondary);
   font-size: 14px;
   font-weight: 600;
 }
@@ -658,7 +640,7 @@ onBeforeUnmount(() => {
 
 .stat-label {
   font-size: 14px;
-  color: #4b5563;
+  color: var(--text-secondary);
   margin-bottom: 12px;
   font-weight: 700;
 }
@@ -667,7 +649,7 @@ onBeforeUnmount(() => {
   font-size: 32px;
   line-height: 1;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
 }
 
 .stat-meta {
@@ -692,7 +674,7 @@ onBeforeUnmount(() => {
 .card-title {
   font-size: 18px;
   font-weight: 800;
-  color: #111827;
+  color: var(--text-primary);
   margin-bottom: 18px;
 }
 
@@ -715,7 +697,7 @@ onBeforeUnmount(() => {
   font-size: 14px;
   font-weight: 600;
   background: #f9fafb;
-  border: 1px dashed #e5e7eb;
+  border: 1px dashed var(--border-default);
   border-radius: 14px;
 }
 
@@ -735,8 +717,8 @@ onBeforeUnmount(() => {
 .table-tip {
   font-size: 13px;
   color: #374151;
-  background: #f3f4f6;
-  border: 1px solid #e5e7eb;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-default);
   padding: 8px 12px;
   border-radius: 999px;
   font-weight: 600;
@@ -752,7 +734,7 @@ onBeforeUnmount(() => {
   table-layout: fixed;
   border-collapse: collapse;
   background: #ffffff;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 14px;
   overflow: hidden;
 }
@@ -761,17 +743,17 @@ onBeforeUnmount(() => {
   text-align: left;
   padding: 14px 16px;
   background: #f9fafb;
-  color: #111827;
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 700;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid var(--border-default);
 }
 
 .data-table tbody td {
   padding: 14px 16px;
   font-size: 14px;
-  color: #111827;
-  border-bottom: 1px solid #f3f4f6;
+  color: var(--text-primary);
+  border-bottom: 1px solid var(--bg-muted);
   vertical-align: middle;
   word-break: break-word;
 }
@@ -791,17 +773,17 @@ onBeforeUnmount(() => {
   font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
 }
 
 .status-badge.active {
-  background: #111827;
+  background: var(--text-primary);
   color: #ffffff;
-  border-color: #111827;
+  border-color: var(--text-primary);
 }
 
 .status-badge.stable {
-  background: #f3f4f6;
+  background: var(--bg-muted);
   color: #374151;
 }
 

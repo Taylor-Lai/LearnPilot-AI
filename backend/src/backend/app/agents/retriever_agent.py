@@ -7,7 +7,7 @@ class RetrieverAgent:
     name = "RetrieverAgent"
 
     def run(self, db: Session, course_id: int | None, weak_points: list[str]) -> list[CourseResource]:
-        query = db.query(CourseResource)
+        query = db.query(CourseResource).filter_by(status="published")
         if course_id:
             query = query.filter(CourseResource.course_id == course_id)
         resources = query.limit(20).all()

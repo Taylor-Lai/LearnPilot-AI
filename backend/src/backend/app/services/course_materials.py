@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -95,7 +96,7 @@ def ingest_ai_for_beginners(
         resource.resource_metadata = _resource_metadata(receipt, relative, content, point.name)
         db.flush()
         db.query(ResourceChunk).filter(ResourceChunk.resource_id == resource.id).delete()
-        for index, chunk in enumerate(_split_markdown(content), start=1):
+        for index, chunk in enumerate(split_markdown(content), start=1):
             db.add(
                 ResourceChunk(
                     resource_id=resource.id,
@@ -103,7 +104,7 @@ def ingest_ai_for_beginners(
                     chunk_index=index,
                     content=chunk,
                     token_count=len(chunk),
-                    keywords=_keywords(chunk),
+                    keywords=chunk_keywords(chunk),
                     embedding=None,
                 )
             )
@@ -212,11 +213,13 @@ def _resource_metadata(receipt: dict[str, Any], relative: str, content: str, poi
     }
 
 
-def _split_markdown(content: str, chunk_size: int = 1200, overlap: int = 120) -> list[str]:
-    sections = re.split(r"(?=^#{1,4}\s)", content, flags=re.MULTILINE)
-    chunks: list[str] = []
-    for section in sections:
-        section = section.strip()
+def markdown_chunk_spans(content: str, chunk_size: int = 1200, overlap: int = 120) -> Iterator[tuple[int, int]]:
+    """Offsets into the unchanged source, in the same order as the persisted one-based chunk index."""
+    section_end = 0
+    for raw in re.split(r"(?=^#{1,4}\s)", content, flags=re.MULTILINE):
+        base = section_end + len(raw) - len(raw.lstrip())
+        section_end += len(raw)
+        section = raw.strip()
         if not section:
             continue
         start = 0
@@ -226,13 +229,39 @@ def _split_markdown(content: str, chunk_size: int = 1200, overlap: int = 120) ->
                 boundary = max(section.rfind("\n\n", start, end), section.rfind("。", start, end))
                 if boundary > start + chunk_size // 2:
                     end = boundary + 1
-            chunks.append(section[start:end].strip())
+            part = section[start:end]
+            stripped = part.strip()
+            if stripped:
+                left = base + start + len(part) - len(part.lstrip())
+                yield left, left + len(stripped)
             if end >= len(section):
                 break
             start = max(start + 1, end - overlap)
-    return [chunk for chunk in chunks if chunk]
 
 
-def _keywords(content: str) -> list[str]:
+def split_markdown(content: str, chunk_size: int = 1200, overlap: int = 120) -> list[str]:
+    return [content[left:right] for left, right in markdown_chunk_spans(content, chunk_size, overlap)]
+
+
+def chunk_source_start(resource: CourseResource, chunk: ResourceChunk) -> int | None:
+    source = resource.content or ""
+    text = chunk.content
+    if not text:
+        return None
+    first = source.find(text)
+    if first < 0:
+        return None
+    if source.find(text, first + 1) < 0:
+        return first
+    # Other importers used different splitters. Only replay a splitter for its own records.
+    metadata = resource.resource_metadata or {}
+    if resource.source_type == "authored_course" or (metadata.get("source_revision") and metadata.get("source_path")):
+        for index, (left, right) in enumerate(markdown_chunk_spans(source), 1):
+            if index == chunk.chunk_index:
+                return left if source[left:right] == text else None
+    return None
+
+
+def chunk_keywords(content: str) -> list[str]:
     words = re.findall(r"[A-Za-z][A-Za-z0-9_-]+|[\u4e00-\u9fff]{2,}", content)
     return list(dict.fromkeys(word.casefold() for word in words))[:24]

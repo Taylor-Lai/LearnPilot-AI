@@ -1,15 +1,11 @@
 import request from './request'
 
-const DEFAULT_COURSE_ID = 1
-
 function normalizeQuestionType(type) {
   const value = String(type || '').toLowerCase()
   if (value === 'true_false' || value === 'judgment' || value === 'judge') {
     return 'true_false'
   }
-  if (value === 'single_choice' || value === 'multiple_choice') {
-    return 'single_choice'
-  }
+  if (value === 'single_choice' || value === 'multiple_choice') return value
   return 'short_answer'
 }
 
@@ -42,21 +38,26 @@ function adaptCourseQuestion(question) {
     id: question.id,
     type,
     stem: question.stem,
-    knowledge_point: question.knowledge_point_id
-      ? `知识点 #${question.knowledge_point_id}`
-      : null,
+    knowledge_point: question.knowledge_point || null,
     options: buildQuestionOptions(question, type),
   }
 }
 
 export async function startEvaluation(params = {}) {
-  const courseId = Number(params.course_id) > 0 ? Number(params.course_id) : DEFAULT_COURSE_ID
+  const courseId = Number(params.course_id)
+  if (!Number.isInteger(courseId) || courseId <= 0) throw new Error('请选择测评课程')
   const limit = Number(params.limit) > 0 ? Number(params.limit) : 5
 
   const rawQuestions = await request({
     url: `/api/v1/courses/${courseId}/assessment/questions`,
     method: 'GET',
-    params: { limit },
+    params: {
+      limit,
+      mode: params.mode || 'graded',
+      chapter: params.chapter || undefined,
+      path_id: params.path_id || undefined,
+      retry_question_id: params.retry_question_id || undefined,
+    },
   })
 
   const sourceQuestions = Array.isArray(rawQuestions) ? rawQuestions.slice(0, limit) : []
@@ -80,7 +81,7 @@ export async function submitEvaluation(data) {
       path_id: data.path_id,
       answers,
       completed_resource_count: data.completed_resource_count || 0,
-      study_minutes: data.study_minutes || 10,
+      study_minutes: data.study_minutes ?? 0,
     },
   })
 
@@ -103,6 +104,14 @@ export function getEvaluationDetail(evaluationId) {
     url: `/api/v1/evaluations/${evaluationId}`,
     method: 'GET',
   })
+}
+
+export function applyEvaluation(evaluationId) {
+  return request({ url: `/api/v1/evaluations/${evaluationId}/apply`, method: 'POST' })
+}
+
+export function readCourseResource(courseId, resourceId) {
+  return request({ url: `/api/v1/courses/${courseId}/resources/${resourceId}`, method: 'GET' })
 }
 
 export default {

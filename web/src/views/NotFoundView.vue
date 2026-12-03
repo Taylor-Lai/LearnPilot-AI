@@ -2,7 +2,6 @@
   <main class="not-found-page">
     <section class="not-found-card">
       <div class="error-code">404</div>
-      <span class="eyebrow">页面走丢了</span>
       <h1>这里暂时没有学习内容</h1>
       <p>地址可能已经变更。你可以返回首页，或前往资源中心继续学习。</p>
       <div class="actions">
@@ -30,23 +29,18 @@ import { RouterLink } from 'vue-router'
   padding: 64px;
   text-align: center;
   background: rgba(255, 255, 255, 0.94);
-  border: 1px solid #e5e7eb;
+  border: 1px solid var(--border-default);
   border-radius: 28px;
   box-shadow: 0 28px 72px rgba(17, 24, 39, 0.1);
 }
 
 .error-code {
   margin-bottom: -18px;
-  color: rgba(99, 91, 255, 0.1);
+  color: var(--accent-soft);
   font-size: clamp(92px, 16vw, 150px);
   font-weight: 800;
   line-height: 0.9;
   letter-spacing: -0.08em;
-}
-
-.eyebrow {
-  color: #635bff;
-  font-weight: 700;
 }
 
 h1 {
@@ -78,12 +72,12 @@ p {
 
 .primary-action {
   color: #fff;
-  background: #111827;
+  background: var(--text-primary);
 }
 
 .secondary-action {
   color: #344054;
-  background: #f3f4f6;
+  background: var(--bg-muted);
 }
 
 @media (max-width: 560px) {

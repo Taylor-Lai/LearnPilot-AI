@@ -9,7 +9,7 @@ export default defineConfig([
     files: ['**/*.{js,mjs,jsx,vue}'],
   },
 
-  globalIgnores(['**/dist/**', '**/dist-ssr/**', '**/coverage/**']),
+  globalIgnores(['**/dist/**', '**/dist-ssr/**', '**/coverage/**', '**/test-results/**', '**/playwright-report/**']),
 
   {
     languageOptions: {
@@ -20,7 +20,7 @@ export default defineConfig([
   },
 
   {
-    files: ['vite.config.js'],
+    files: ['vite.config.js','playwright.config.js','course-catalog.js','tests/browser/**/*.js'],
     languageOptions: {
       globals: globals.node,
     },

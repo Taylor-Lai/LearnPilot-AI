@@ -1,8 +1,12 @@
-const STORAGE_KEY = 'currentLearningPathId'
+import { getStoredUserId } from './user'
+
+function storageKey() {
+  return 'currentLearningPathId:' + (getStoredUserId() ?? 'guest')
+}
 
 export function getCurrentPathId() {
   try {
-    const raw = sessionStorage.getItem(STORAGE_KEY)
+    const raw = sessionStorage.getItem(storageKey())
     if (!raw) return null
     const id = Number(raw)
     return Number.isFinite(id) && id > 0 ? id : null
@@ -14,9 +18,9 @@ export function getCurrentPathId() {
 export function setCurrentPathId(pathId) {
   const id = Number(pathId)
   if (!Number.isFinite(id) || id <= 0) return
-  sessionStorage.setItem(STORAGE_KEY, String(id))
+  sessionStorage.setItem(storageKey(), String(id))
 }
 
 export function clearCurrentPathId() {
-  sessionStorage.removeItem(STORAGE_KEY)
+  sessionStorage.removeItem(storageKey())
 }

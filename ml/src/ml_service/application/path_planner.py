@@ -55,10 +55,10 @@ class LearningPathPlanner:
         def visit(point: str) -> None:
             if point in visited or point not in nodes:
                 return
+            visited.add(point)
             for prereq in nodes[point].prerequisites:
                 if profile.mastery.get(prereq, 0.0) < 0.7:
                     visit(prereq)
-            visited.add(point)
             ordered.append(point)
 
         for point in weak_points:

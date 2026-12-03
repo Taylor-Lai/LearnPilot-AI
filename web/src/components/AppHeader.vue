@@ -1,169 +1,232 @@
 <template>
-  <header class="app-header">
-    <div class="header-inner">
-      <RouterLink class="brand" to="/" aria-label="汇知灵创首页">
-        <span class="brand-mark">汇</span>
-        <span class="brand-copy">
-          <strong>汇知灵创</strong>
-          <small>个性化学习智能体</small>
-        </span>
-      </RouterLink>
-
-      <nav class="main-nav" aria-label="主导航">
-        <RouterLink v-for="item in navItems" :key="item.path" :to="item.path" class="nav-link">
-          <component :is="item.icon" :size="16" :stroke-width="2" />
-          <span>{{ item.label }}</span>
+  <aside class="rail">
+    <RouterLink class="brand-link" to="/" aria-label="LearnPilot 汇知灵创首页"><BrandMark /></RouterLink>
+    <WorkspaceMenu />
+  </aside>
+  <header class="bar">
+    <div class="crumb">
+      <button class="menu-toggle icon-btn" aria-label="打开导航" @click="mobile.showModal()">
+        <Menu :size="22" />
+      </button>
+      <span class="area">{{ platform.siteName }}</span>
+      <ChevronRight class="area" :size="15" />
+      <strong>{{ title }}</strong>
+    </div>
+    <div class="actions">
+      <button class="search-toggle" aria-label="搜索课程和工具" @click="search.open()">
+        <Search :size="17" />
+        <span>搜索课程和工具</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+      <template v-if="user.isLoggedIn">
+        <RouterLink class="account" to="/profile">
+          <CircleUserRound :size="19" />
+          <span>{{ user.nickname || user.username || '个人档案' }}</span>
         </RouterLink>
-      </nav>
-
-      <div class="header-actions">
-        <template v-if="isLoggedIn">
-          <RouterLink class="user-chip" to="/profile" aria-label="进入个人中心">
-            <span class="user-avatar">{{ avatarText }}</span>
-            <span class="user-copy">
-              <small>欢迎回来</small>
-              <strong>{{ displayName }}</strong>
-            </span>
-          </RouterLink>
-          <RouterLink v-if="isAdmin" class="admin-link" to="/admin">管理后台</RouterLink>
-          <button class="logout-button" type="button" @click="handleLogout">退出</button>
-        </template>
-        <template v-else>
-          <RouterLink class="text-action" to="/login">登录</RouterLink>
-          <RouterLink class="primary-action" to="/register">免费开始</RouterLink>
-        </template>
-      </div>
+        <button class="icon-btn" aria-label="退出登录" @click="signOut"><LogOut :size="18" /></button>
+      </template>
+      <RouterLink
+        v-else
+        class="account signin"
+        :to="{ name: 'login', query: { redirect: route.fullPath } }"
+      >
+        <LogIn :size="16" />
+        登录
+      </RouterLink>
     </div>
   </header>
+  <dialog ref="mobile" class="mobile-menu" aria-label="工作台导航" @click="outside">
+    <div class="mobile-head">
+      <RouterLink to="/" aria-label="LearnPilot 首页" @click="mobile.close()"><BrandMark /></RouterLink>
+      <button class="icon-btn" aria-label="关闭导航" @click="mobile.close()"><X :size="20" /></button>
+    </div>
+    <div class="mobile-menu-body" @click="closeLink"><WorkspaceMenu /></div>
+  </dialog>
+  <WorkspaceSearch ref="search" />
 </template>
-
 <script setup>
-import { computed, onMounted } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
-import { Bot, House, LibraryBig, Route } from 'lucide-vue-next'
-import { getUserInfo } from '../api/auth'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ChevronRight, CircleUserRound, LogIn, LogOut, Menu, Search, X } from 'lucide-vue-next'
+import { getUserInfo, logout } from '../api/auth'
+import { platform } from '../stores/platform'
 import { userStore } from '../stores/userStore'
-import { clearAuthSession } from '../utils/user'
-
+import BrandMark from './BrandMark.vue'
+import WorkspaceMenu from './WorkspaceMenu.vue'
+import WorkspaceSearch from './WorkspaceSearch.vue'
+import { routeTitles } from '../router'
+const route = useRoute()
 const router = useRouter()
-const navItems = [
-  { label: '学习工作台', path: '/', icon: House },
-  { label: '资源中心', path: '/resources', icon: LibraryBig },
-  { label: '学习路径', path: '/learning-path', icon: Route },
-  { label: 'AI 辅导', path: '/ai-tutor', icon: Bot },
-]
-
-const isLoggedIn = computed(() => userStore.state.isLoggedIn)
-const displayName = computed(() => userStore.state.nickname || userStore.state.username || '学习者')
-const avatarText = computed(() => displayName.value.trim().slice(0, 1).toUpperCase() || '学')
-const isAdmin = computed(() => userStore.state.isAdmin)
-
-function handleLogout() {
-  clearAuthSession()
-  router.push('/')
+const user = userStore.state
+const mobile = ref(null)
+const search = ref(null)
+const title = computed(() => routeTitles[route.name] || '学习工作台')
+function signOut() {
+  logout()
+  router.replace('/')
 }
-
+function shortcut(event) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    if (!mobile.value?.open) search.value.open()
+  }
+}
+function outside(event) {
+  if (event.target === mobile.value) mobile.value.close()
+}
+function closeLink(event) {
+  if (event.target.closest('a')) mobile.value.close()
+}
 onMounted(() => {
-  userStore.syncFromLocalStorage()
-  if (localStorage.getItem('token')) getUserInfo().catch(() => {})
+  window.addEventListener('keydown', shortcut)
+  if (user.isLoggedIn) getUserInfo().catch(() => {})
 })
+onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
 </script>
-
 <style scoped>
-.app-header {
-  position: sticky;
+.rail {
+  position: fixed;
+  z-index: 12;
   top: 0;
-  z-index: 1000;
-  width: 100%;
-  border-bottom: 1px solid rgba(218, 224, 236, 0.82);
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(18px) saturate(1.35);
+  bottom: 0;
+  left: 0;
+  width: var(--rail);
+  display: flex;
+  flex-direction: column;
+  background: #fafbf7;
+  border-right: 1px solid var(--border-default);
 }
-
-.header-inner {
-  display: grid;
-  grid-template-columns: minmax(210px, 1fr) auto minmax(210px, 1fr);
+.brand-link {
+  padding: 28px 27px 36px;
+  text-decoration: none;
+}
+.bar {
+  display: flex;
+  justify-content: space-between;
   align-items: center;
-  width: min(100% - 40px, 1240px);
-  min-height: 68px;
-  margin: 0 auto;
-  gap: 22px;
+  gap: 10px;
+  min-height: 66px;
+  padding: 8px clamp(16px, 3vw, 48px);
+  background: #fcfdf9;
+  border-bottom: 1px solid var(--border-default);
 }
-
-.brand, .user-chip { text-decoration: none; }
-.brand { display: inline-flex; align-items: center; gap: 11px; justify-self: start; }
-.brand-mark {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  place-items: center;
-  border-radius: 12px;
-  color: #fff;
-  font-size: 17px;
-  font-weight: 850;
-  background: linear-gradient(145deg, #675cff, #4f46d8);
-  box-shadow: 0 9px 22px rgba(82, 70, 220, 0.24);
-}
-.brand-copy strong, .brand-copy small { display: block; }
-.brand-copy strong { color: #182033; font-size: 15px; letter-spacing: .01em; }
-.brand-copy small { margin-top: 1px; color: #8a94a6; font-size: 10px; font-weight: 650; }
-
-.main-nav { display: flex; align-items: center; gap: 4px; }
-.nav-link {
-  display: inline-flex;
+.crumb,
+.actions,
+.search-toggle,
+.icon-btn,
+.account,
+.mobile-head {
+  display: flex;
   align-items: center;
+}
+.crumb {
+  gap: 12px;
+  font-size: 0.875rem;
+}
+.crumb .area {
+  color: var(--text-muted);
+}
+.actions {
+  gap: 12px;
+}
+.search-toggle {
+  gap: 9px;
+  border: 1px solid var(--border-default);
+  min-height: 35px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #f6f8f3;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+}
+kbd {
+  border: 1px solid var(--border-default);
+  padding: 0 4px;
+  margin-left: 8px;
+  border-radius: 3px;
+  background: #fff;
+  font: 0.71rem/1.6 var(--font-mono);
+}
+.account {
   gap: 7px;
-  padding: 9px 13px;
-  border-radius: 10px;
-  color: #667085;
-  font-size: 13px;
-  font-weight: 680;
+  color: var(--forest);
   text-decoration: none;
-  transition: background .2s ease, color .2s ease;
+  font-size: 0.85rem;
+  font-weight: 650;
+  max-width: 150px;
 }
-.nav-link:hover { color: #342d88; background: #f3f1ff; }
-.nav-link.router-link-exact-active { color: #4f46d8; background: #efedff; }
-
-.header-actions { display: flex; align-items: center; justify-self: end; gap: 8px; min-width: 0; }
-.user-chip { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px 4px 4px; border-radius: 12px; }
-.user-chip:hover { background: #f6f7fa; }
-.user-avatar { display: grid; width: 32px; height: 32px; place-items: center; flex: 0 0 auto; border-radius: 10px; color: #fff; font-weight: 800; background: linear-gradient(145deg, #2f80ed, #635bff); }
-.user-copy { min-width: 0; }
-.user-copy small, .user-copy strong { display: block; max-width: 105px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.user-copy small { color: #98a2b3; font-size: 9px; }
-.user-copy strong { color: #344054; font-size: 12px; }
-
-.text-action, .admin-link, .logout-button, .primary-action {
-  min-height: 36px;
-  padding: 0 13px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 720;
+.account span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.signin {
+  padding: 6px 13px;
+  border-radius: 7px;
+  color: #fff;
+  background: var(--forest);
+}
+.icon-btn {
+  border: 0;
+  padding: 7px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+  background: transparent;
+}
+.icon-btn:hover {
+  background: var(--accent-soft);
+}
+.menu-toggle {
+  display: none;
+}
+.mobile-menu {
+  border: 0;
+  position: fixed;
+  inset: 0 auto 0 0;
+  margin: 0;
+  height: 100dvh;
+  max-height: 100dvh;
+  width: min(285px, 86vw);
+  padding: 0;
+  background: #fafbf7;
+}
+.mobile-menu::backdrop {
+  background: #0d27246e;
+}
+.mobile-head {
+  justify-content: space-between;
+  padding: 24px;
+}
+.mobile-head a {
   text-decoration: none;
 }
-.text-action, .admin-link, .primary-action { display: inline-flex; align-items: center; }
-.text-action { color: #475467; }
-.admin-link { border: 1px solid #d9d6ff; color: #4f46d8; background: #f7f6ff; }
-.logout-button { border: 1px solid #e4e7ec; color: #667085; background: #fff; cursor: pointer; }
-.primary-action { color: #fff; background: #5b52e8; box-shadow: 0 7px 18px rgba(91, 82, 232, .2); }
-.logout-button:hover, .text-action:hover { background: #f2f4f7; }
-.primary-action:hover { background: #4c43d3; }
-
-@media (max-width: 980px) {
-  .header-inner { grid-template-columns: auto 1fr auto; width: min(100% - 24px, 1240px); gap: 10px; }
-  .brand-copy { display: none; }
-  .main-nav { justify-content: center; }
-  .nav-link { padding: 9px 10px; }
-  .nav-link span { display: none; }
-  .user-copy { display: none; }
+.mobile-menu-body {
+  height: calc(100% - 88px);
 }
-
-@media (max-width: 560px) {
-  .header-inner { min-height: 60px; }
-  .brand-mark { width: 34px; height: 34px; }
-  .main-nav { gap: 0; }
-  .nav-link { padding: 8px; }
-  .admin-link, .logout-button, .text-action { display: none; }
-  .primary-action { min-height: 34px; padding: 0 11px; }
+@media (max-width: 1000px) {
+  .rail {
+    display: none;
+  }
+  .menu-toggle {
+    display: flex;
+  }
+}
+@media (max-width: 620px) {
+  .crumb .area,
+  .search-toggle span,
+  kbd {
+    display: none;
+  }
+  .bar {
+    min-height: 56px;
+  }
+  .search-toggle {
+    background: transparent;
+    border: 0;
+    padding: 8px;
+  }
+  .actions {
+    gap: 6px;
+  }
 }
 </style>

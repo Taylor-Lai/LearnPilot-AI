@@ -13,7 +13,7 @@ os.environ.setdefault("USE_ML_SERVICE", "false")
 
 from backend.app.adapters.ml_adapter import MLAdapter
 from backend.app.core.database import Base
-from backend.app.models import Course, CourseResource, KnowledgePoint, User
+from backend.app.models import Course, CourseResource, KnowledgePoint, StudentProfile, User
 from backend.app.services.learning_service import LearningService
 
 
@@ -60,6 +60,21 @@ def seed_course(db) -> None:
 
 
 class BackendMLIntegrationTest(unittest.TestCase):
+    def test_planning_uses_measured_course_mastery_and_resolvable_prerequisites(self) -> None:
+        db = make_session()
+        self.addCleanup(lambda: (db.close(), db.get_bind().dispose()))
+        seed_course(db)
+        db.add(StudentProfile(user_id=1, raw_text="", mastery={"CNN": 0.7825, "其他课程": 0.1}))
+        resource = db.get(CourseResource, 1)
+        resource.resource_metadata = {"knowledge_points": ["CNN", "反向传播"]}
+        db.commit()
+        data = MLAdapter(FakeMLClient()).build_recommend_payload(db, 1, 1, "复习 CNN")
+        self.assertEqual(data["student"]["previous_mastery"], {"CNN": 0.7825})
+        self.assertEqual(data["student"]["diagnostics"]["CNN"], 0.7825)
+        names = {node["name"] for node in data["knowledge_graph"]}
+        self.assertTrue(all(set(node["prerequisites"]) <= names for node in data["knowledge_graph"]))
+        self.assertEqual(data["resources"][0]["knowledge_points"], ["CNN", "反向传播"])
+
     def test_start_learning_sends_backend_course_data_to_ml_and_persists_result(self) -> None:
         db = make_session()
         self.addCleanup(lambda: (db.close(), db.get_bind().dispose()))

@@ -6,7 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from backend.app.core.database import Base, SessionLocal, engine
-from backend.app.services.course_catalog import seed_ai_course
+from backend.app.services.course_catalog import seed_bundled_courses
 from backend.app.services.course_materials import course_materials_available, ingest_ai_for_beginners
 
 
@@ -27,18 +27,19 @@ def main() -> int:
     wait_for_database()
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as session:
-        result = seed_ai_course(session)
+        seeded = seed_bundled_courses(session)
+        result = seeded["ai-foundations"]
         materials = (
             ingest_ai_for_beginners(session, int(result["course_id"]))
             if course_materials_available()
             else None
         )
         session.commit()
-    print(
-        "AI course seeded. "
-        f"chapters={result['chapters']}, knowledge_points={result['knowledge_points']}, "
-        f"resources_written={result['resources_written']}, questions_created={result['questions_created']}"
-    )
+    for slug, counts in seeded.items():
+        print(
+            f"{slug}: chapters={counts['chapters']}, knowledge_points={counts['knowledge_points']}, "
+            f"resources_written={counts['resources_written']}, questions_created={counts['questions_created']}"
+        )
     if materials is None:
         print("AI course materials skipped: synchronize the external source before ingestion.")
     else:

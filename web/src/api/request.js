@@ -29,7 +29,7 @@ function getApiHost() {
   return (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
 }
 
-function buildUrl(url, params) {
+export function buildUrl(url, params) {
   if (!url) {
     throw new Error('请求地址 url 不能为空')
   }
@@ -255,6 +255,8 @@ async function request(options = {}) {
     data,
     headers = {},
     timeout = DEFAULT_TIMEOUT_MS,
+    signal,
+    consume,
   } = options
 
   const upperMethod = method.toUpperCase()
@@ -285,45 +287,32 @@ async function request(options = {}) {
   const timeoutId = setTimeout(() => controller.abort(), timeout)
   config.signal = controller.signal
 
-  let response
+  const cancel = () => controller.abort()
+  if (signal?.aborted) cancel()
+  else signal?.addEventListener('abort', cancel, { once: true })
   try {
-    response = await fetch(finalUrl, config)
+    const response = await fetch(finalUrl, config)
+    if (response.status === 204) return {}
+    if (response.ok && consume) return await consume(response)
+
+    const text = await response.text()
+    const { parsed, rawText } = parseResponseBody(text)
+    if (response.status === 401 && localStorage.getItem('token') === token) handleUnauthorized(url)
+    if (!response.ok) {
+      const error = new Error(buildErrorMessage(parsed, rawText, response.status))
+      error.status = response.status
+      throw error
+    }
+    return parsed ?? (rawText.trim() ? rawText : {})
   } catch (error) {
-    if (error.name === 'AbortError') {
+    if (controller.signal.aborted && !signal?.aborted) {
       throw new Error(`请求超时（${timeout}ms）：${finalUrl}`)
     }
     throw error
   } finally {
     clearTimeout(timeoutId)
+    signal?.removeEventListener('abort', cancel)
   }
-
-  const status = response.status
-
-  if (status === 204) {
-    return {}
-  }
-
-  const text = await response.text()
-  const { parsed, rawText } = parseResponseBody(text)
-
-  if (status === 401) {
-    handleUnauthorized(url)
-    throw new Error(buildErrorMessage(parsed, rawText, status))
-  }
-
-  if (!response.ok) {
-    throw new Error(buildErrorMessage(parsed, rawText, status))
-  }
-
-  if (parsed !== null) {
-    return parsed
-  }
-
-  if (!rawText.trim()) {
-    return {}
-  }
-
-  return rawText
 }
 
 export default request

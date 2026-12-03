@@ -1,1959 +1,1120 @@
 <template>
-  <section class="learning-path-page">
-    <main class="path-content">
-      <section class="hero-card">
-        <div class="hero-badge">智能学习规划</div>
-        <h1>个性化学习路径规划与资源推送</h1>
-        <p class="description">
-          系统动态读取学生学习画像，结合详细学习目标生成真实的个性化学习路线图，
-          并支持历史路径恢复、节点进度跟踪与资源推荐。
-        </p>
-      </section>
+  <main class="route-page">
+    <header class="heading">
+      <div>
+        <h1>学习路径</h1>
+        <p>从当前节点继续学习，按自己的节奏记录进度。</p>
+      </div>
+      <button class="primary" :disabled="busy || !platform.learningPathEnabled" @click="showPlanner">
+        <Plus :size="16" />
+        新建路径
+      </button>
+    </header>
+    <p v-if="error" class="notice" role="alert">{{ error }}</p>
+    <p v-if="!platform.learningPathEnabled" class="notice" role="status">
+      路径生成已暂停，已有路径仍可继续学习。
+    </p>
 
-      <p v-if="restoreMessage" class="info-text">{{ restoreMessage }}</p>
-
-      <section class="history-card">
-        <div class="panel-head">
-          <div>
-            <span>我的学习路径</span>
-            <small>查看、恢复或删除历史路径</small>
-          </div>
-          <em>{{ pathHistory.length ? `${pathHistory.length} 条` : '暂无' }}</em>
-        </div>
-
-        <div v-if="historyLoading" class="pending-block">正在加载历史路径...</div>
-        <div v-else-if="!pathHistory.length" class="pending-block">暂无历史路径，生成后将自动保存。</div>
-        <div v-else class="history-list">
-          <article
-            v-for="item in pathHistory"
-            :key="item.pathId"
-            class="history-item"
-            :class="{ active: String(pathResult.pathId) === String(item.pathId) }"
-          >
-            <div class="history-main">
-              <strong>{{ item.title }}</strong>
-              <p>{{ item.goal || '暂无学习目标' }}</p>
-              <div class="history-meta">
-                <span v-if="item.course">{{ item.course }}</span>
-                <span>{{ item.progress }}%</span>
-                <span>{{ item.statusLabel }}</span>
-                <span v-if="item.createdAt">{{ formatDate(item.createdAt) }}</span>
-              </div>
-            </div>
-            <div class="history-actions">
-              <button
-                class="ghost-button"
-                type="button"
-                :disabled="!!viewLoadingId || deleteLoadingId === item.pathId"
-                @click="openPath(item.pathId)"
-              >
-                {{ viewLoadingId === String(item.pathId) ? '加载中' : '查看' }}
-              </button>
-              <button
-                class="ghost-button danger"
-                type="button"
-                :disabled="!!viewLoadingId || pathLoading || deleteLoadingId === item.pathId"
-                @click="confirmDeletePath(item)"
-              >
-                {{ deleteLoadingId === item.pathId ? '删除中...' : '删除' }}
-              </button>
-            </div>
-          </article>
-        </div>
-        <p v-if="pathError" class="error-text history-error">{{ pathError }}</p>
-      </section>
-
-      <section class="main-grid">
-        <aside class="profile-card">
-          <div class="panel-head">
-            <div>
-              <span>学习画像输入</span>
-              <small>动态更新画像</small>
-            </div>
-            <em>{{ profileLoaded ? '已获取' : '待获取' }}</em>
-          </div>
-
-          <div v-if="profileLoading" class="pending-block">正在获取学习画像...</div>
-          <div v-else-if="profileError" class="error-block">{{ profileError }}</div>
-          <div v-else-if="!profileLoaded" class="pending-block">暂无学习画像数据，请先完成画像构建。</div>
-
-          <template v-else>
-            <div class="profile-summary">
-              <strong>{{ profileView.major || '未返回专业方向' }}</strong>
-              <p>{{ profileView.summary || '后端暂未返回画像摘要。' }}</p>
-            </div>
-
-            <div class="profile-list">
-              <div v-for="item in profileItems" :key="item.label">
-                <span>{{ item.label }}</span>
-                <strong>{{ item.value || '后端未返回' }}</strong>
-              </div>
-            </div>
-
-            <div class="tag-list" v-if="profileView.preferences.length">
-              <span v-for="item in profileView.preferences" :key="item">{{ item }}</span>
-            </div>
-          </template>
-
-          <button class="ghost-button" type="button" :disabled="profileLoading" @click="loadProfile">
-            重新获取画像
-          </button>
-        </aside>
-
-        <section class="planner-card">
-          <div class="panel-head">
-            <div>
-              <span>学习目标</span>
-              <small>目标将与动态学习画像一起提交</small>
-            </div>
-            <em>{{ pathGenerated ? '已生成' : '待生成' }}</em>
-          </div>
-
+    <section v-if="planner" class="panel planner">
+      <div class="row">
+        <h2>规划新的学习目标</h2>
+        <button class="text" @click="planner = false">收起</button>
+      </div>
+      <form @submit.prevent="generate">
+        <label>
+          学习课程
+          <select v-model="draftCourse" :disabled="planning || busy">
+            <option value="">使用当前画像的课程</option>
+            <option v-for="course in courses" :key="course.id" :value="course.id">
+              {{ course.name }}
+            </option>
+          </select>
+        </label>
+        <label>
+          学习目标
           <textarea
-            v-model="learningGoal"
-            placeholder="请输入详细学习目标，例如：我想在 8 周内掌握机器学习基础，并完成一个图像识别项目。"
-          ></textarea>
-
-          <div class="action-row">
-            <button
-              class="primary-button"
-              type="button"
-              :disabled="loading || !profileLoaded"
-              @click="generatePath"
-            >
-              {{ loading ? '正在生成...' : '生成学习路线' }}
-            </button>
-            <button class="ghost-button" type="button" :disabled="loading || pathLoading" @click="resetPath">
-              清空结果
-            </button>
-          </div>
-
-          <p v-if="!profileLoaded" class="form-tip">需要先获取学习画像，才能生成个性化路线。</p>
-          <p v-if="pathError" class="error-text">{{ pathError }}</p>
-        </section>
-      </section>
-
-      <section ref="pathDetailSection" class="result-card">
-        <p v-if="loadedPathHint" class="loaded-hint">{{ loadedPathHint }}</p>
-
-        <div class="empty-state" v-if="!pathGenerated && !pathLoading">
-          <div class="empty-icon">AI</div>
-          <h2>等待生成或选择学习路径</h2>
-          <p>可从上方历史列表打开已有路径，或填写目标后生成新路线。</p>
+            ref="goalField"
+            v-model="draftGoal"
+            rows="3"
+            maxlength="4000"
+            placeholder="例如，学会用卷积网络识别图像，并能解释模型的预测结果。"
+            required
+          />
+        </label>
+        <div class="profile-context">
+          <Link2 :size="15" />
+          <span>{{ planning ? '正在读取学习画像…' : profile?.course || '学习画像' }}</span>
+          <span v-if="profile?.knowledge_level">· {{ levelLabel(profile.knowledge_level) }}</span>
+          <RouterLink to="/profile-builder">更新画像</RouterLink>
+          <button v-if="planningError" type="button" class="text" @click="loadPlanner">重试</button>
         </div>
+        <p v-if="planningError" class="notice" role="alert">{{ planningError }}</p>
+        <div class="actions">
+          <button
+            class="primary"
+            :disabled="
+              busy || planning || !profile || !draftGoal.trim() || !platform.learningPathEnabled
+            "
+          >
+            {{ busy ? '正在生成…' : '生成学习路径' }}
+            <ArrowRight :size="15" />
+          </button>
+          <button
+            v-if="recommendations.length && platform.resourceRecommendEnabled"
+            type="button"
+            class="secondary"
+            @click="showIdeas = !showIdeas"
+          >
+            推荐目标
+          </button>
+        </div>
+        <div v-if="showIdeas && platform.resourceRecommendEnabled" class="ideas">
+          <button v-for="item in recommendations" :key="item.title" type="button" @click="useIdea(item)">
+            <strong>{{ item.title }}</strong>
+            <span>{{ item.description }}</span>
+            <small>使用此目标 →</small>
+          </button>
+        </div>
+      </form>
+    </section>
 
-        <div v-else-if="pathLoading" class="pending-block">正在加载学习路径...</div>
-
-        <template v-else>
-          <div class="result-head">
-            <div>
-              <span>STEP ROADMAP</span>
-              <h2>{{ pathResult.title || '个性化学习路线图' }}</h2>
-              <p>{{ pathResult.summary || '后端已返回学习路线结果。' }}</p>
-            </div>
-            <strong v-if="pathResult.duration">预计周期：{{ pathResult.duration }}</strong>
+    <p v-if="loading" class="loading" role="status">正在读取学习路径…</p>
+    <div v-else-if="path" class="layout">
+      <div class="main-column">
+        <section class="panel route-summary">
+          <div class="row">
+            <span class="course">
+              <BookOpen :size="15" />
+              {{ courseName || '个人学习路径' }}
+            </span>
+            <button class="text" :disabled="busy" @click="toggleEdit">
+              <PencilLine :size="14" />
+              编辑
+            </button>
           </div>
-
-          <section class="progress-panel">
-            <div class="progress-stats">
-              <strong>{{ progressData.progress }}%</strong>
-              <span>{{ progressData.completedNodes }} / {{ progressData.totalNodes }} 节点已完成</span>
-              <span v-if="progressData.currentNode">
-                当前节点：{{ progressData.currentNode.title }}
-              </span>
-            </div>
-            <div class="progress-bar">
-              <div class="progress-fill" :style="{ width: `${progressData.progress}%` }"></div>
-            </div>
-          </section>
-
-          <div class="roadmap-flow">
-            <template v-for="(step, index) in learningSteps" :key="step.id || step.title || index">
-              <article
-                class="road-step"
-                :class="{
-                  active: activeStepIndex === index,
-                  current: isCurrentNode(step),
-                  completed: step.status === 'completed',
-                }"
-                @click="selectStep(index)"
-              >
-                <div class="step-index">{{ index + 1 }}</div>
-                <span>{{ step.period || step.duration || `阶段${index + 1}` }}</span>
-                <h3>{{ step.title || '未命名步骤' }}</h3>
-                <p>{{ step.short || step.description || '后端暂未返回步骤说明。' }}</p>
-                <em class="step-status">{{ step.statusLabel || getNodeStatusLabel(step.status) }}</em>
-              </article>
-
-              <div v-if="index < learningSteps.length - 1" class="step-arrow">
-                <span>→</span>
-              </div>
-            </template>
-          </div>
-
-          <section v-if="activeStep" class="detail-panel">
-            <div>
-              <span>{{ activeStep.period || activeStep.duration || '当前阶段' }}</span>
-              <h3>{{ activeStep.title || '未命名步骤' }}</h3>
-              <p>{{ activeStep.description || activeStep.short || '后端暂未返回详细说明。' }}</p>
-              <div class="node-actions">
-                <button
-                  v-if="activeStep.status === 'not_started'"
-                  class="primary-button"
-                  type="button"
-                  :disabled="!!nodeActionLoading"
-                  @click="startNode(activeStep)"
-                >
-                  {{ nodeActionLoading === activeStep.id ? '处理中...' : '开始学习' }}
-                </button>
-                <button
-                  v-else-if="activeStep.status === 'in_progress'"
-                  class="primary-button"
-                  type="button"
-                  :disabled="!!nodeActionLoading"
-                  @click="completeNode(activeStep)"
-                >
-                  {{ nodeActionLoading === activeStep.id ? '处理中...' : '标记完成' }}
-                </button>
-                <button
-                  v-else
-                  class="ghost-button"
-                  type="button"
-                  disabled
-                >
-                  已完成
-                </button>
-              </div>
-            </div>
-            <div class="detail-tags" v-if="activeStep.tags?.length">
-              <em v-for="tag in activeStep.tags" :key="tag">{{ tag }}</em>
-            </div>
-          </section>
-
-          <section class="resource-section">
-            <div class="section-head">
-              <span>RESOURCE RECOMMENDATION</span>
-              <h2>精准学习资源推送</h2>
-              <p>优先展示生成时返回的资源，也可从资源中心加载更多。</p>
-            </div>
-
-            <div class="resource-actions" v-if="activeStep">
-              <button
-                class="ghost-button"
-                type="button"
-                :disabled="resourcesLoading"
-                @click="loadMoreResources(activeStep)"
-              >
-                {{ resourcesLoading ? '加载中...' : '查看更多资源' }}
+          <form v-if="editing" class="edit" @submit.prevent="saveEdit">
+            <label>
+              路径名称
+              <input v-model="editTitle" maxlength="200" required />
+            </label>
+            <label>
+              学习目标
+              <textarea v-model="editGoal" rows="2" maxlength="4000" required />
+            </label>
+            <div class="actions">
+              <button class="primary" :disabled="busy || !editTitle.trim() || !editGoal.trim()">
+                保存
               </button>
+              <button class="secondary" type="button" @click="editing = false">取消</button>
             </div>
-
-            <div v-if="resourcesLoading" class="pending-block">正在加载节点资源...</div>
-            <div v-else-if="!displayResourceGroups.length" class="pending-block">暂无关联资源</div>
-            <div v-else class="resource-grid">
-              <article v-for="group in displayResourceGroups" :key="group.type" class="resource-group">
-                <div class="resource-group-head">
-                  <div>
-                    <h3>{{ group.type }}</h3>
-                    <span>{{ group.desc || '推荐资源' }}</span>
-                  </div>
-                </div>
-
-                <div class="resource-list">
+          </form>
+          <template v-else>
+            <h2>{{ path.title }}</h2>
+            <p v-if="path.goal">{{ path.goal }}</p>
+          </template>
+          <div class="progress-top">
+            <strong>{{ percent }}%</strong>
+            <span>{{ completedCount }} / {{ path.steps.length }} 个节点已完成</span>
+          </div>
+          <progress :value="percent" max="100" aria-label="路径完成度"></progress>
+          <div class="summary-note">
+            <Clock3 :size="14" />
+            <span>{{ path.duration || '时长待定' }}</span>
+            <span v-if="nextStep">下一步 · {{ nextStep.title }}</span>
+            <span v-else-if="path.steps.length">所有节点已完成</span>
+          </div>
+        </section>
+        <section class="panel timeline-panel">
+          <div class="row">
+            <h2>学习节点</h2>
+            <span v-if="path.steps.length" class="muted">按学习顺序排列</span>
+          </div>
+          <p v-if="!path.steps.length" class="muted">这条路径还没有节点，可以新建学习路径。</p>
+          <ol v-else class="timeline">
+            <li
+              v-for="(step, i) in path.steps"
+              :key="step.id"
+              :class="{ selected: step.id === selectedId, done: step.status === 'completed' }"
+            >
+              <button class="node" :aria-expanded="step.id === selectedId" @click="selectNode(step)">
+                <span class="marker">
+                  <Check v-if="step.status === 'completed'" :size="15" />
+                  <template v-else>{{ i + 1 }}</template>
+                </span>
+                <span class="node-name">
+                  <strong>{{ step.title }}</strong>
+                  <small>{{ step.duration || '时长待定' }} · {{ step.statusLabel }}</small>
+                </span>
+                <ChevronDown class="chevron" :size="17" />
+              </button>
+              <div v-if="step.id === selectedId" class="node-content">
+                <p v-if="step.description">{{ step.description }}</p>
+                <p v-if="step.short && step.short !== step.description" class="node-goal">
+                  {{ step.short }}
+                </p>
+                <div class="actions">
                   <button
-                    v-for="item in group.items"
-                    :key="item.id || item.title"
-                    class="resource-item"
-                    type="button"
-                    @click="openLearningResource(item)"
+                    v-if="step.status !== 'completed'"
+                    class="primary"
+                    :disabled="busy"
+                    @click="updateStep(step, step.status === 'in_progress')"
                   >
-                    <strong>{{ item.title || '未命名资源' }}</strong>
-                    <span>{{ item.meta || item.description || item.source || '学习资源' }}</span>
+                    <Check v-if="step.status === 'in_progress'" :size="16" />
+                    <Play v-else :size="15" />
+                    {{ busy ? '保存中…' : step.status === 'in_progress' ? '标记完成' : '开始学习' }}
                   </button>
+                  <button v-else class="secondary" :disabled="busy" @click="updateStep(step, false)">
+                    重新学习
+                  </button>
+                  <button
+                    v-if="platform.resourceRecommendEnabled"
+                    class="secondary"
+                    @click="openMaterials(step)"
+                  >
+                    <LibraryBig :size="15" />
+                    学习资料
+                  </button>
+                  <RouterLink
+                    v-else
+                    class="secondary"
+                    :to="{ name: 'resources', query: { course: path.courseId || undefined } }"
+                  >
+                    <LibraryBig :size="15" />
+                    浏览资料库
+                  </RouterLink>
+                  <RouterLink
+                    v-if="platform.aiTutorEnabled"
+                    class="secondary"
+                    :to="{
+                      name: 'aiTutor',
+                      query: { topic: step.title, course: path.courseId || undefined },
+                    }"
+                  >
+                    <MessagesSquare :size="15" />
+                    向导师提问
+                  </RouterLink>
                 </div>
-              </article>
-            </div>
-          </section>
-
-          <section v-if="progressData.progress >= 100" class="feedback-panel">
-            <div class="section-head">
-              <span>PATH FEEDBACK</span>
-              <h2>路径学习反馈</h2>
-              <p>你已完成全部节点，欢迎对本次学习路径进行评价。</p>
-            </div>
-
-            <div v-if="feedbackSubmitted" class="info-text">感谢反馈，已提交成功。</div>
-            <template v-else>
-              <div class="feedback-rating">
-                <span>评分</span>
-                <button
-                  v-for="n in 5"
-                  :key="n"
-                  type="button"
-                  class="rating-star"
-                  :class="{ active: feedbackRating >= n }"
-                  :disabled="feedbackSubmitting"
-                  @click="feedbackRating = n"
+                <div
+                  v-if="materialNode === step.id && platform.resourceRecommendEnabled"
+                  class="materials"
                 >
-                  {{ n }}
-                </button>
+                  <p v-if="resourceStates[step.id]?.loading" role="status">正在查找资料…</p>
+                  <p v-else-if="resourceStates[step.id]?.error" class="notice" role="alert">
+                    {{ resourceStates[step.id].error }}
+                    <button class="text" @click="openMaterials(step, true)">重试</button>
+                  </p>
+                  <template v-else>
+                    <a
+                      v-for="item in resourceRows(step)"
+                      :key="item.id || item.title"
+                      :href="materialUrl(item)"
+                      :target="isExternal(item) ? '_blank' : undefined"
+                      rel="noopener noreferrer"
+                      @click="openMaterial($event, item)"
+                    >
+                      <span>{{ item.title }}</span>
+                      <small>{{ typeLabel(item.type || item.resource_type) }} ↗</small>
+                    </a>
+                    <p v-if="!resourceRows(step).length">该节点暂时没有配套资料。</p>
+                    <RouterLink
+                      :to="{
+                        name: 'resources',
+                        query: { keyword: step.title, course: path.courseId || undefined },
+                      }"
+                    >
+                      进入资源库 →
+                    </RouterLink>
+                  </template>
+                </div>
               </div>
-              <textarea
-                v-model="feedbackComment"
-                placeholder="可选：写下你对这条学习路径的建议或感受"
-                :disabled="feedbackSubmitting"
-              ></textarea>
-              <button
-                class="primary-button"
-                type="button"
-                :disabled="feedbackSubmitting || !feedbackRating"
-                @click="submitFeedback"
-              >
-                {{ feedbackSubmitting ? '提交中...' : '提交反馈' }}
-              </button>
-            </template>
-          </section>
-        </template>
-      </section>
-    </main>
-  </section>
+            </li>
+          </ol>
+        </section>
+      </div>
+      <aside class="side">
+        <section class="checkpoint">
+          <span class="emblem"><ListChecks :size="25" :stroke-width="1.6" /></span>
+          <h2>阶段测评</h2>
+          <p>根据这条路径练习，查看错题与知识点变化。</p>
+          <RouterLink
+            class="checkpoint-link"
+            :to="{ name: 'evaluation', query: { path_id: path.pathId } }"
+            @click="setCurrentPathId(path.pathId)"
+          >
+            进入测评
+            <ArrowRight :size="16" />
+          </RouterLink>
+        </section>
+        <section class="panel feedback">
+          <h3>路径反馈</h3>
+          <p v-if="feedbackSent" role="status">反馈已提交。</p>
+          <form v-else @submit.prevent="sendFeedback">
+            <fieldset>
+              <legend>这条路径适合你吗？</legend>
+              <label v-for="n in 5" :key="n" class="rating">
+                <input v-model="rating" type="radio" name="rating" :value="n" :aria-label="n + '分'" />
+                <span>{{ n }}</span>
+              </label>
+            </fieldset>
+            <label>
+              补充建议（选填）
+              <textarea v-model="comment" rows="2" />
+            </label>
+            <button class="secondary" :disabled="!rating || busy">提交反馈</button>
+          </form>
+        </section>
+      </aside>
+    </div>
+    <div v-else-if="!planner && !loading" class="panel empty">
+      <Route :size="28" :stroke-width="1.5" />
+      <h2>{{ history.length ? '选择学习路径' : '还没有学习路径' }}</h2>
+      <p>
+        {{
+          history.length
+            ? '从历史记录中打开一条路径，继续上次的进度。'
+            : '从一门课程和一个目标开始规划。'
+        }}
+      </p>
+      <button
+        v-if="!history.length && platform.learningPathEnabled"
+        class="primary"
+        @click="showPlanner"
+      >
+        新建路径
+      </button>
+    </div>
+
+    <section class="panel archive">
+      <div class="row">
+        <h2>路径记录</h2>
+        <small>{{ history.length }} 条</small>
+      </div>
+      <p v-if="!loading && !history.length" class="muted">生成后的路径会保存在这里。</p>
+      <div v-for="item in history" :key="item.pathId" class="history-item">
+        <button class="history-open" :disabled="busy || loading" @click="openPath(item.pathId)">
+          <strong>{{ item.title }}</strong>
+          <small>
+            {{ [item.course, item.statusLabel, item.progress + '%'].filter(Boolean).join(' · ') }}
+          </small>
+        </button>
+        <span v-if="String(path?.pathId) === item.pathId" class="current">当前</span>
+        <button
+          class="icon"
+          :disabled="busy || loading"
+          :aria-label="'删除路径 ' + item.title"
+          @click="remove(item)"
+        >
+          <Trash2 :size="16" />
+        </button>
+      </div>
+      <button v-if="listError" class="secondary" @click="initialize">重试读取记录</button>
+    </section>
+  </main>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import {
+  ArrowRight,
+  BookOpen,
+  Check,
+  ChevronDown,
+  Clock3,
+  LibraryBig,
+  Link2,
+  ListChecks,
+  MessagesSquare,
+  PencilLine,
+  Play,
+  Plus,
+  Route,
+  Trash2,
+} from 'lucide-vue-next'
 import {
   getCurrentProfile,
-  generateLearningPath,
   getUserPathList,
   getLearningPathDetail,
-  getPathProgress,
-  deleteLearningPath,
+  generateLearningPath,
   updatePathProgress,
+  deleteLearningPath,
   getNodeResources,
   submitPathFeedback,
+  getRecommendedPaths,
+  editLearningPath,
 } from '@/api/path'
+import { getCourses } from '@/api/resource'
+import { adaptPathResponse, adaptPathListResponse, normalizePathStatus } from '@/utils/path'
+import { normalizeProfileResult } from '@/utils/profile'
+import { getCurrentPathId, setCurrentPathId, clearCurrentPathId } from '@/utils/pathSession'
+import { platform } from '@/stores/platform'
 
 const router = useRouter()
-import { normalizeProfileResult } from '@/utils/profile'
-import {
-  adaptPathResponse,
-  adaptPathListResponse,
-  adaptPathProgressResponse,
-  normalizePathStatus,
-} from '@/utils/path'
-import { getCurrentPathId, setCurrentPathId, clearCurrentPathId } from '@/utils/pathSession'
-
-const learningGoal = ref('')
-const loading = ref(false)
-const profileLoading = ref(false)
-const profileLoaded = ref(false)
-const pathGenerated = ref(false)
-const pathError = ref('')
-const profileError = ref('')
-const activeStepIndex = ref(0)
-const historyLoading = ref(false)
-const pathLoading = ref(false)
-const progressLoading = ref(false)
-const nodeActionLoading = ref('')
-const deleteLoadingId = ref('')
-const resourcesLoading = ref(false)
-const restoreMessage = ref('')
-const loadedPathHint = ref('')
-const viewLoadingId = ref('')
-const pathDetailSection = ref(null)
-const feedbackRating = ref(0)
-const feedbackComment = ref('')
-const feedbackSubmitting = ref(false)
-const feedbackSubmitted = ref(false)
-
-const pathHistory = ref([])
-const progressData = reactive({
-  pathId: '',
-  totalNodes: 0,
-  completedNodes: 0,
-  progress: 0,
-  currentNode: null,
+const route = useRoute()
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
 })
-const extraResources = ref([])
+const history = ref([]),
+  path = ref(null),
+  selectedId = ref(null),
+  error = ref(''),
+  listError = ref(false)
+const loading = ref(true),
+  busy = ref(false),
+  planner = ref(false),
+  planning = ref(false),
+  planningError = ref('')
+const profile = ref(null),
+  courses = ref([]),
+  recommendations = ref([]),
+  showIdeas = ref(false),
+  goalField = ref(null)
+const draftGoal = ref(''),
+  draftCourse = ref(''),
+  editing = ref(false),
+  editTitle = ref(''),
+  editGoal = ref('')
+const materialNode = ref(null),
+  resourceStates = ref({}),
+  rating = ref(0),
+  comment = ref(''),
+  feedbackSent = ref(false)
+const current = computed(() => history.value.find((item) => item.pathId === String(path.value?.pathId)))
+const courseName = computed(() => current.value?.course || '')
+const completedCount = computed(
+  () => path.value?.steps.filter((step) => step.status === 'completed').length || 0,
+)
+const percent = computed(() =>
+  path.value?.steps.length ? Math.round((completedCount.value * 100) / path.value.steps.length) : 0,
+)
+const nextStep = computed(
+  () =>
+    path.value?.steps.find((step) => step.status === 'in_progress') ||
+    path.value?.steps.find((step) => step.status !== 'completed'),
+)
+const levelLabel = (value) =>
+  ({ beginner: '入门', foundation: '基础', intermediate: '进阶', advanced: '高级' })[value] || value
+const typeLabel = (value) =>
+  ({
+    document: '文档',
+    text: '阅读',
+    lecture: '讲义',
+    exercise: '练习',
+    video: '视频',
+    link: '链接',
+    code: '代码',
+    lab: '实验',
+  })[value] ||
+  value ||
+  '资料'
 
-const profileData = reactive(emptyProfileData())
-const pathResult = reactive(emptyPathResult())
-
-const learningSteps = computed(() => pathResult.steps)
-const resourceGroups = computed(() => pathResult.resources)
-
-const activeStep = computed(() => learningSteps.value[activeStepIndex.value] || null)
-
-const displayResourceGroups = computed(() => {
-  const step = activeStep.value
-  if (!step) return resourceGroups.value
-
-  const embedded = step.stepResources?.length
-    ? [
-        {
-          type: step.title || '节点资源',
-          desc: step.short || step.description || '',
-          items: step.stepResources.map((item, index) => ({
-            id: item.id || `embedded-${index}`,
-            title: item.title || item.name || '未命名资源',
-            meta: item.type || item.resource_type || '',
-            description: item.description || item.summary || '',
-            url: item.url || item.link || item.detail_url || '',
-          })),
-        },
-      ]
-    : []
-
-  if (extraResources.value.length) {
-    return [
-      ...embedded,
-      {
-        type: '资源中心推荐',
-        desc: '根据节点关键词匹配',
-        items: extraResources.value,
-      },
-    ]
-  }
-
-  if (embedded.length) return embedded
-  return resourceGroups.value
-})
-
-const profileView = computed(() => ({
-  major: profileData.major || '',
-  stage: profileData.stage || profileData.learning_stage || '',
-  foundation: profileData.knowledge_level || profileData.foundation || '',
-  goal: profileData.goal?.analysis || profileData.goalText || '',
-  cognition: profileData.cognition?.main || profileData.cognitive_style || '',
-  summary: profileData.summary || profileData.feedback?.analysis || '',
-  preferences: profileData.preferences || [],
-}))
-
-const profileItems = computed(() => [
-  { label: '学习阶段', value: profileView.value.stage },
-  { label: '知识基础', value: profileView.value.foundation },
-  { label: '学习目标', value: profileView.value.goal },
-  { label: '认知风格', value: profileView.value.cognition },
-])
-
-function emptyProfileData() {
-  return normalizeProfileResult({ profile: {}, dashboard: {} })
+function install(data) {
+  path.value = adaptPathResponse(data)
+  path.value.courseId ||= current.value?.courseId
+  selectedId.value = nextStep.value?.id || path.value.steps[0]?.id
+  editing.value = false
+  materialNode.value = null
+  rating.value = 0
+  comment.value = ''
+  feedbackSent.value = false
+  setCurrentPathId(path.value.pathId)
 }
-
-function emptyPathResult() {
-  return {
-    title: '',
-    summary: '',
-    duration: '',
-    steps: [],
-    resources: [],
-    pathId: '',
-  }
-}
-
-function emptyProgressData() {
-  return {
-    pathId: '',
-    totalNodes: 0,
-    completedNodes: 0,
-    progress: 0,
-    currentNode: null,
-  }
-}
-
-function applyProfileData(nextData) {
-  Object.assign(profileData, emptyProfileData(), nextData)
-}
-
-function applyPathResult(nextData) {
-  Object.assign(pathResult, emptyPathResult(), nextData)
-  activeStepIndex.value = 0
-  pathGenerated.value = pathResult.steps.length > 0
-  extraResources.value = []
-  feedbackSubmitted.value = false
-  feedbackRating.value = 0
-  feedbackComment.value = ''
-}
-
-function applyProgressData(nextData) {
-  Object.assign(progressData, emptyProgressData(), nextData)
-}
-
-function formatDate(value) {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
-
-function getNodeStatusLabel(status) {
-  return normalizePathStatus(status).label
-}
-
-function isCurrentNode(step) {
-  if (!progressData.currentNode || !step) return false
-  return String(progressData.currentNode.id) === String(step.id)
-}
-
-function isPathNotFoundError(error) {
-  const message = error?.message || ''
-  return message.includes('404') || message.includes('不存在') || message.includes('not found')
-}
-
-async function loadProfile() {
-  profileLoading.value = true
-  profileError.value = ''
-  profileLoaded.value = false
-
-  try {
-    const result = await getCurrentProfile()
-    applyProfileData(normalizeProfileResult(result))
-    profileLoaded.value = true
-  } catch (error) {
-    profileError.value = `学习画像获取失败：${error.message}`
-  } finally {
-    profileLoading.value = false
-  }
-}
-
-async function loadPathHistory() {
-  historyLoading.value = true
-  try {
-    const result = await getUserPathList()
-    const adapted = adaptPathListResponse(result)
-    pathHistory.value = adapted.items
-  } catch (error) {
-    pathError.value = `历史路径加载失败：${error.message}`
-  } finally {
-    historyLoading.value = false
-  }
-}
-
-async function loadPathProgress(pathId) {
-  progressLoading.value = true
-  try {
-    const result = await getPathProgress({ pathId })
-    applyProgressData(adaptPathProgressResponse(result))
-    syncStepIndexWithCurrentNode()
-  } catch (error) {
-    if (isPathNotFoundError(error)) {
-      await handlePathNotFound()
-      return
-    }
-    pathError.value = `路径进度加载失败：${error.message}`
-  } finally {
-    progressLoading.value = false
-  }
-}
-
-function syncStepIndexWithCurrentNode() {
-  if (!progressData.currentNode) return
-  const index = learningSteps.value.findIndex(
-    (step) => String(step.id) === String(progressData.currentNode.id),
-  )
-  if (index >= 0) activeStepIndex.value = index
-}
-
-async function loadPathById(pathId, options = {}) {
-  const { silent = false } = options
-  if (!pathId) return false
-
-  if (!silent) pathLoading.value = true
-  pathError.value = ''
-  restoreMessage.value = ''
-
-  try {
-    const detailResult = await getLearningPathDetail({ pathId })
-    applyPathResult(adaptPathResponse(detailResult))
-    setCurrentPathId(pathId)
-    await loadPathProgress(pathId)
-    syncStatusesFromProgress()
-    syncStepIndexWithCurrentNode()
-    return true
-  } catch (error) {
-    if (isPathNotFoundError(error)) {
-      await handlePathNotFound()
-      return false
-    }
-    pathError.value = `路径加载失败：${error.message}`
-    return false
-  } finally {
-    if (!silent) pathLoading.value = false
-  }
-}
-
-async function refreshPathState() {
-  if (!pathResult.pathId) return
-  const currentId = learningSteps.value[activeStepIndex.value]?.id
-  const detailResult = await getLearningPathDetail({ pathId: pathResult.pathId })
-  applyPathResult(adaptPathResponse(detailResult))
-  if (currentId) {
-    const index = learningSteps.value.findIndex((step) => String(step.id) === String(currentId))
-    if (index >= 0) activeStepIndex.value = index
-  }
-  await loadPathProgress(pathResult.pathId)
-  syncStatusesFromProgress()
-  syncStepIndexWithCurrentNode()
-}
-
-function syncStatusesFromProgress() {
-  // Detail already carries authoritative node.status; ensure labels are present.
-  pathResult.steps = pathResult.steps.map((step) => ({
-    ...step,
-    statusLabel: getNodeStatusLabel(step.status),
-  }))
-}
-
-async function handlePathNotFound() {
-  clearCurrentPathId()
-  pathGenerated.value = false
-  Object.assign(pathResult, emptyPathResult())
-  applyProgressData(emptyProgressData())
-  restoreMessage.value = '当前路径不存在或已删除，已为你刷新历史列表。'
-  await loadPathHistory()
-}
-
-async function restoreCurrentPath() {
-  const storedId = getCurrentPathId()
-  if (storedId) {
-    const ok = await loadPathById(storedId)
-    if (ok) return
-  }
-
-  if (pathHistory.value.length) {
-    const latestActive = pathHistory.value.find((item) => item.status === 'active') || pathHistory.value[0]
-    if (latestActive?.pathId) {
-      await loadPathById(latestActive.pathId)
-    }
-  }
-}
-
-async function scrollToPathDetail() {
-  await nextTick()
-  pathDetailSection.value?.scrollIntoView({
-    behavior: 'smooth',
-    block: 'start',
-  })
-}
-
-async function openPath(pathId) {
-  if (viewLoadingId.value) return
-
-  const normalizedId = String(pathId)
-  const isSamePath = String(pathResult.pathId) === normalizedId && pathGenerated.value
-
-  viewLoadingId.value = normalizedId
-  pathError.value = ''
-  loadedPathHint.value = ''
-
-  try {
-    if (isSamePath) {
-      loadedPathHint.value = `已加载：${pathResult.title || '当前路径'}`
-      await scrollToPathDetail()
-      return
-    }
-
-    const ok = await loadPathById(pathId)
-    if (ok) {
-      loadedPathHint.value = `已加载：${pathResult.title || '学习路径'}`
-      await scrollToPathDetail()
-      return
-    }
-
-    if (!pathError.value) {
-      pathError.value = '路径查看失败，请稍后重试。'
-    }
-  } catch (error) {
-    pathError.value = `路径查看失败：${error.message}`
-  } finally {
-    viewLoadingId.value = ''
-  }
-}
-
-function selectStep(index) {
-  activeStepIndex.value = index
-  extraResources.value = []
-}
-
-async function generatePath() {
-  if (!learningGoal.value.trim()) {
-    pathError.value = '请输入详细学习目标。'
+async function openPath(id) {
+  if (busy.value) return
+  if (String(path.value?.pathId) === String(id)) {
+    document.querySelector('.route-summary')?.scrollIntoView({ block: 'start' })
     return
   }
-
-  if (!profileLoaded.value) {
-    pathError.value = '请先从后端获取学习画像。'
-    return
-  }
-
   loading.value = true
-  pathError.value = ''
-
+  error.value = ''
   try {
-    const result = await generateLearningPath(learningGoal.value.trim(), profileData)
-    applyPathResult(adaptPathResponse(result))
-
-    if (!pathGenerated.value) {
-      pathError.value = '后端已响应，但未返回学习节点数据。'
-      return
-    }
-
-    setCurrentPathId(pathResult.pathId)
-    await loadPathHistory()
-    await loadPathProgress(pathResult.pathId)
-    syncStepIndexWithCurrentNode()
-  } catch (error) {
-    pathError.value = `学习路线生成失败：${error.message}`
+    const detail = await getLearningPathDetail({ pathId: id })
+    if (disposed) return
+    install(detail)
+    planner.value = false
+  } catch (cause) {
+    error.value = cause.message
   } finally {
     loading.value = false
   }
 }
-
-async function startNode(step) {
-  if (!pathResult.pathId || nodeActionLoading.value) return
-  nodeActionLoading.value = step.id
+async function initialize() {
+  loading.value = true
+  error.value = ''
+  listError.value = false
   try {
-    await updatePathProgress({
-      pathId: pathResult.pathId,
-      nodeId: step.id,
-      completed: false,
+    const listing = await getUserPathList()
+    if (disposed) return
+    history.value = adaptPathListResponse(listing).items
+    const requestedCourse = String(route.query.courseName || '')
+    const requestedId = Number(route.query.course)
+    const candidates = requestedId
+      ? history.value.filter((item) => Number(item.courseId) === requestedId)
+      : requestedCourse
+        ? history.value.filter((item) => item.course === requestedCourse)
+        : history.value
+    const active =
+      candidates.find((item) => item.pathId === String(route.query.path_id)) ||
+      candidates.find((item) => item.pathId === String(getCurrentPathId())) ||
+      candidates.find((item) => item.status === 'active') ||
+      candidates[0]
+    if (active) await openPath(active.pathId)
+    else if (platform.learningPathEnabled) await showPlanner()
+  } catch (cause) {
+    error.value = cause.message
+    listError.value = true
+  } finally {
+    loading.value = false
+  }
+}
+async function loadPlanner() {
+  planning.value = true
+  planningError.value = ''
+  const [user, catalog, ideas] = await Promise.allSettled([
+    getCurrentProfile(),
+    getCourses(),
+    platform.resourceRecommendEnabled ? getRecommendedPaths() : Promise.resolve({ items: [] }),
+  ])
+  if (user.status === 'fulfilled') profile.value = normalizeProfileResult(user.value)
+  if (catalog.status === 'fulfilled') courses.value = catalog.value
+  if (ideas.status === 'fulfilled') recommendations.value = ideas.value.items || []
+  const failed = [user, catalog, ideas].find((item) => item.status === 'rejected')
+  if (failed) planningError.value = failed.reason.message
+  const requested = courses.value.find((c) =>
+    route.query.course ? c.id === Number(route.query.course) : c.name === route.query.courseName,
+  )
+  if (requested) draftCourse.value = requested.id
+  else if (!draftCourse.value)
+    draftCourse.value = courses.value.find((c) => c.name === profile.value?.course)?.id || ''
+  if (!draftGoal.value && (!requested || requested.name === profile.value?.course)) {
+    draftGoal.value = profile.value?.goalText || ''
+  }
+  planning.value = false
+}
+async function showPlanner() {
+  planner.value = true
+  error.value = ''
+  if (!planning.value && (!profile.value || planningError.value)) await loadPlanner()
+  await nextTick()
+  goalField.value?.focus()
+}
+function useIdea(item) {
+  draftGoal.value = item.description || item.title
+  const course = courses.value.find((entry) => entry.name === item.course)
+  if (course) draftCourse.value = course.id
+  showIdeas.value = false
+  goalField.value?.focus()
+}
+async function generate() {
+  if (busy.value || !platform.learningPathEnabled || !profile.value || !draftGoal.value.trim()) return
+  busy.value = true
+  error.value = ''
+  try {
+    const selected = courses.value.find((entry) => entry.id === draftCourse.value)
+    const course = selected?.name || profile.value.course
+    const response = await generateLearningPath(
+      draftGoal.value.trim(),
+      { ...profile.value, course },
+      selected?.id,
+    )
+    if (disposed) return
+    install(response)
+    history.value.unshift({
+      pathId: String(path.value.pathId),
+      course,
+      courseId: path.value.courseId,
+      title: path.value.title,
+      goal: path.value.goal,
+      status: 'active',
+      statusLabel: '学习中',
+      progress: 0,
     })
-    await refreshPathState()
-    await loadPathHistory()
-  } catch (error) {
-    pathError.value = `开始学习失败：${error.message}`
+    planner.value = false
+  } catch (cause) {
+    error.value = cause.message
   } finally {
-    nodeActionLoading.value = ''
+    busy.value = false
   }
 }
-
-async function completeNode(step) {
-  if (!pathResult.pathId || nodeActionLoading.value) return
-  nodeActionLoading.value = step.id
+function selectNode(step) {
+  selectedId.value = step.id
+  materialNode.value = null
+}
+async function updateStep(step, completed) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
   try {
-    await updatePathProgress({
-      pathId: pathResult.pathId,
-      nodeId: step.id,
-      completed: true,
+    const data = await updatePathProgress({ pathId: path.value.pathId, nodeId: step.id, completed })
+    const status = normalizePathStatus(data.completed ? 'completed' : 'in_progress')
+    step.status = status.value
+    step.statusLabel = status.label
+    if (current.value)
+      Object.assign(current.value, {
+        progress: data.progress,
+        status: data.progress === 100 ? 'completed' : 'active',
+        statusLabel: data.progress === 100 ? '已完成' : '学习中',
+      })
+    if (completed && nextStep.value) selectNode(nextStep.value)
+  } catch (cause) {
+    error.value = cause.message
+  } finally {
+    busy.value = false
+  }
+}
+function toggleEdit() {
+  editTitle.value = path.value.title
+  editGoal.value = path.value.goal
+  editing.value = !editing.value
+}
+async function saveEdit() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const saved = await editLearningPath(path.value.pathId, {
+      title: editTitle.value,
+      goal: editGoal.value,
     })
-    await refreshPathState()
-    await loadPathHistory()
-  } catch (error) {
-    pathError.value = `标记完成失败：${error.message}`
+    Object.assign(path.value, { title: saved.title, goal: saved.goal })
+    if (current.value) Object.assign(current.value, { title: saved.title, goal: saved.goal })
+    editing.value = false
+  } catch (cause) {
+    error.value = cause.message
   } finally {
-    nodeActionLoading.value = ''
+    busy.value = false
   }
 }
-
-async function loadMoreResources(step) {
-  if (!step?.id || resourcesLoading.value) return
-  resourcesLoading.value = true
-  try {
-    const result = await getNodeResources({ nodeId: step.id })
-    const items = Array.isArray(result.items) ? result.items : []
-    extraResources.value = items.map((item, index) => ({
-      id: item.id || `remote-${index}`,
-      title: item.title || '未命名资源',
-      meta: item.type || item.resource_type || '',
-      description: item.description || item.summary || '',
-      url: item.url || item.detail_url || '',
-    }))
-  } catch (error) {
-    pathError.value = `资源加载失败：${error.message}`
-    extraResources.value = []
-  } finally {
-    resourcesLoading.value = false
-  }
-}
-
-function openLearningResource(item) {
-  const url = String(item?.url || '').trim()
-  const detailMatch = url.match(/^\/resources\/(\d+)\/view(?:[?#].*)?$/)
-  if (detailMatch) {
-    router.push({ path: '/resources', query: { open: detailMatch[1] } })
-    return
-  }
-  if (/^https?:\/\//i.test(url)) {
-    window.open(url, '_blank', 'noopener,noreferrer')
-    return
-  }
-  if (item?.id && /^\d+$/.test(String(item.id))) {
-    router.push({ path: '/resources', query: { open: String(item.id) } })
-    return
-  }
-  router.push('/resources')
-}
-
-async function confirmDeletePath(item) {
-  if (deleteLoadingId.value) return
-  const confirmed = window.confirm(`确定删除路径「${item.title}」吗？此操作不可恢复。`)
-  if (!confirmed) return
-
-  deleteLoadingId.value = item.pathId
-  pathError.value = ''
-
+async function remove(item) {
+  if (busy.value || !window.confirm('删除“' + item.title + '”及其学习记录入口？')) return
+  busy.value = true
+  error.value = ''
+  let nextId
   try {
     await deleteLearningPath({ pathId: item.pathId })
-    const wasCurrent = String(pathResult.pathId) === String(item.pathId)
-    if (wasCurrent) {
+    history.value = history.value.filter((row) => row.pathId !== item.pathId)
+    if (String(path.value?.pathId) === item.pathId) {
+      path.value = null
       clearCurrentPathId()
-      Object.assign(pathResult, emptyPathResult())
-      applyProgressData(emptyProgressData())
-      pathGenerated.value = false
+      nextId = history.value.find((row) => row.status === 'active')?.pathId || history.value[0]?.pathId
     }
-    await loadPathHistory()
-    if (wasCurrent && pathHistory.value.length) {
-      const next = pathHistory.value.find((row) => row.status === 'active') || pathHistory.value[0]
-      if (next?.pathId) await loadPathById(next.pathId)
-    }
-  } catch (error) {
-    pathError.value = `删除路径失败：${error.message}`
+  } catch (cause) {
+    error.value = cause.message
   } finally {
-    deleteLoadingId.value = ''
+    busy.value = false
   }
+  if (nextId) await openPath(nextId)
 }
-
-async function submitFeedback() {
-  if (!pathResult.pathId || !feedbackRating.value || feedbackSubmitting.value) return
-  feedbackSubmitting.value = true
+async function sendFeedback() {
+  if (busy.value || !rating.value) return
+  busy.value = true
+  error.value = ''
   try {
     await submitPathFeedback({
-      pathId: pathResult.pathId,
-      rating: feedbackRating.value,
-      comment: feedbackComment.value.trim(),
+      pathId: path.value.pathId,
+      rating: rating.value,
+      comment: comment.value.trim(),
     })
-    feedbackSubmitted.value = true
-  } catch (error) {
-    pathError.value = `反馈提交失败：${error.message}`
+    feedbackSent.value = true
+  } catch (cause) {
+    error.value = cause.message
   } finally {
-    feedbackSubmitting.value = false
+    busy.value = false
   }
 }
-
-function resetPath() {
-  learningGoal.value = ''
-  pathError.value = ''
-  restoreMessage.value = ''
-  pathGenerated.value = false
-  activeStepIndex.value = 0
-  clearCurrentPathId()
-  Object.assign(pathResult, emptyPathResult())
-  applyProgressData(emptyProgressData())
-  extraResources.value = []
-  feedbackSubmitted.value = false
-  feedbackRating.value = 0
-  feedbackComment.value = ''
+async function openMaterials(step, retry = false) {
+  if (materialNode.value === step.id && !retry) {
+    materialNode.value = null
+    return
+  }
+  materialNode.value = step.id
+  if (resourceStates.value[step.id] && !retry) return
+  resourceStates.value[step.id] = { loading: true }
+  try {
+    resourceStates.value[step.id] = { items: (await getNodeResources({ nodeId: step.id })).items || [] }
+  } catch (cause) {
+    resourceStates.value[step.id] = { error: cause.message }
+  }
 }
-
-watch(activeStep, () => {
-  extraResources.value = []
-})
-
-onMounted(async () => {
-  await loadProfile()
-  await loadPathHistory()
-  await restoreCurrentPath()
-})
+function resourceRows(step) {
+  const rows = [...(step.stepResources || []), ...(resourceStates.value[step.id]?.items || [])]
+  return [...new Map(rows.map((row) => [row.url || row.title, row])).values()]
+}
+function isExternal(item) {
+  return /^https?:\/\//i.test(item.url || '')
+}
+function materialRoute(item) {
+  const id = String(item.url || '').match(/^\/resources\/(\d+)/)?.[1] || item.id
+  const query = Number(id) > 0 ? { open: id } : { keyword: item.title }
+  if (item.course_id) query.course = item.course_id
+  return { name: 'resources', query }
+}
+function materialUrl(item) {
+  return isExternal(item) ? item.url : router.resolve(materialRoute(item)).href
+}
+function openMaterial(event, item) {
+  if (isExternal(item) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  router.push(materialRoute(item))
+}
+onMounted(initialize)
 </script>
 
 <style scoped>
-.learning-path-page {
-  position: relative;
-  min-height: 100vh;
-  padding: 32px;
-  background: #f5f7fa;
-  color: #1a2332;
-  box-sizing: border-box;
-}
-
-.page-back-link {
-  position: absolute;
-  left: 32px;
-  top: 28px;
-  z-index: 10;
-}
-
-.path-content {
-  max-width: 1440px;
+.route-page {
+  max-width: 1200px;
   margin: 0 auto;
-  padding-top: 52px;
+  padding: clamp(26px, 5vw, 60px) clamp(16px, 4vw, 48px) 70px;
+  color: var(--text-primary);
 }
-
-/* 通用卡片样式 */
-.hero-card,
-.history-card,
-.profile-card,
-.planner-card,
-.result-card {
-  background: #ffffff;
-  border: 1px solid #e8ecf1;
-  border-radius: 16px;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.04);
-  transition: box-shadow 0.3s ease;
-}
-
-.hero-card:hover,
-.history-card:hover,
-.profile-card:hover,
-.planner-card:hover,
-.result-card:hover {
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
-}
-
-/* Hero */
-.hero-card {
-  padding: 48px 52px;
-  margin-bottom: 28px;
-  background: #ffffff;
-  border: 1px solid #e8ecf1;
-  position: relative;
-  overflow: hidden;
-}
-
-.hero-badge {
-  display: inline-block;
-  padding: 6px 18px;
-  margin-bottom: 16px;
-  border-radius: 20px;
-  background: #eef0f5;
-  color: #2c3e50;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.3px;
-  position: relative;
-  z-index: 1;
-}
-
-.hero-card h1 {
-  margin: 0 0 14px;
-  font-size: 38px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: #1a2332;
-  position: relative;
-  z-index: 1;
-}
-
-.hero-card .description {
-  max-width: 800px;
-  margin: 0;
-  line-height: 1.8;
-  font-size: 16px;
-  color: #4a5a6e;
-  position: relative;
-  z-index: 1;
-}
-
-/* 历史路径 */
-.history-card {
-  padding: 28px 32px;
-  margin-bottom: 28px;
-}
-
-.panel-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
-}
-
-.panel-head span {
-  display: block;
-  font-size: 20px;
-  font-weight: 700;
-  color: #1a2332;
-}
-
-.panel-head small {
-  color: #6b7a8f;
-  font-size: 13px;
-  font-weight: 400;
-}
-
-.panel-head em {
-  padding: 4px 14px;
-  border-radius: 20px;
-  background: #f0f2f5;
-  color: #4a5a6e;
-  font-size: 12px;
-  font-style: normal;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.history-list {
-  display: grid;
-  gap: 12px;
-}
-
-.history-item {
+.heading,
+.row,
+.node,
+.progress-top,
+.summary-note,
+.actions,
+.course,
+.profile-context,
+.history-item,
+.checkpoint-link {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px;
-  border: 1px solid #e8ecf1;
-  border-radius: 12px;
-  background: #fafbfc;
-  transition: all 0.3s ease;
-}
-
-.history-item:hover {
-  border-color: #b0b8c8;
-  background: #f5f7fa;
-}
-
-.history-item.active {
-  border-color: #4a6cf7;
-  background: #f0f4ff;
-}
-
-.history-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.history-main strong {
-  display: block;
-  margin-bottom: 4px;
-  font-size: 15px;
-  color: #1a2332;
-}
-
-.history-main p {
-  margin: 0 0 8px;
-  color: #4a5a6e;
-  font-size: 13px;
-}
-
-.history-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.history-meta span {
-  padding: 2px 12px;
-  border-radius: 20px;
-  background: #ffffff;
-  color: #4a5a6e;
-  font-size: 12px;
-  font-weight: 500;
-  border: 1px solid #e8ecf1;
-}
-
-.history-actions {
-  display: flex;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-/* 主网格 */
-.main-grid {
-  display: grid;
-  grid-template-columns: 380px 1fr;
-  gap: 28px;
-  align-items: stretch;
-  margin-bottom: 28px;
-}
-
-.profile-card,
-.planner-card {
-  padding: 28px 30px;
-}
-
-.profile-card .full-width {
-  width: 100%;
-  justify-content: center;
-  margin-top: 16px;
-}
-
-.profile-summary {
-  padding: 16px 20px;
-  border-radius: 12px;
-  background: #f0f4ff;
-  border: 1px solid #d6e0f5;
-  margin-bottom: 16px;
-}
-
-.profile-summary strong {
-  display: block;
-  margin-bottom: 4px;
-  font-size: 18px;
-  color: #1a2332;
-}
-
-.profile-summary p {
-  margin: 0;
-  color: #2c3e50;
-  line-height: 1.6;
-  font-size: 14px;
-}
-
-.profile-list {
-  display: grid;
   gap: 10px;
-  margin-bottom: 16px;
 }
-
-.profile-list div {
-  display: grid;
-  gap: 2px;
-  padding: 12px 16px;
-  border-radius: 10px;
-  background: #ffffff;
-  border: 1px solid #e8ecf1;
-}
-
-.profile-list span {
-  color: #6b7a8f;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-
-.profile-list strong {
-  color: #1a2332;
-  font-size: 14px;
-}
-
-.tag-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.tag-list span {
-  padding: 4px 14px;
-  border-radius: 20px;
-  background: #f0f2f5;
-  color: #2c3e50;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.planner-card textarea {
-  width: 100%;
-  min-height: 140px;
-  resize: vertical;
-  border: 1px solid #d6dce6;
-  border-radius: 12px;
-  padding: 16px 18px;
-  box-sizing: border-box;
-  outline: none;
-  background: #fafbfc;
-  color: #1a2332;
-  line-height: 1.8;
-  font-size: 15px;
-  transition: all 0.3s ease;
-  font-family: inherit;
-}
-
-.planner-card textarea:focus {
-  border-color: #4a6cf7;
-  background: #ffffff;
-  box-shadow: 0 0 0 4px rgba(74, 108, 247, 0.06);
-}
-
-.planner-card textarea::placeholder {
-  color: #9aabb8;
-}
-
-.action-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 16px;
-}
-
-/* 按钮 */
-.primary-button,
-.ghost-button {
-  border: none;
-  border-radius: 12px;
-  padding: 12px 24px;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.primary-button {
-  background: #2c3e50;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(44, 62, 80, 0.15);
-}
-
-.primary-button:hover {
-  background: #1a2a3a;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 16px rgba(44, 62, 80, 0.2);
-}
-
-.primary-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.6;
-  transform: none;
-}
-
-.ghost-button {
-  background: #f0f2f5;
-  color: #1a2332;
-  border: 1px solid #d6dce6;
-}
-
-.ghost-button:hover {
-  background: #e4e8ee;
-  transform: translateY(-1px);
-}
-
-.ghost-button.danger {
-  color: #b91c1c;
-}
-
-.ghost-button.danger:hover {
-  background: #fee2e2;
-  border-color: #b91c1c;
-}
-
-.ghost-button.full-width {
-  width: 100%;
-  justify-content: center;
-}
-
-/* 结果卡片 */
-.result-card {
-  padding: 32px 36px;
-  min-height: 400px;
-}
-
-.empty-state {
-  min-height: 320px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-}
-
-.empty-icon {
-  width: 64px;
-  height: 64px;
-  margin-bottom: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 16px;
-  background: #eef0f5;
-  color: #2c3e50;
-  font-size: 32px;
-  font-weight: 300;
-}
-
-.empty-state h2 {
-  margin: 0 0 10px;
-  font-size: 24px;
-  color: #1a2332;
-}
-
-.empty-state p {
-  margin: 0;
-  color: #6b7a8f;
-  font-size: 15px;
-}
-
-/* 结果头部 */
-.result-head {
-  display: flex;
-  align-items: flex-start;
+.heading,
+.row,
+.progress-top,
+.checkpoint-link {
   justify-content: space-between;
-  gap: 20px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid #e8ecf1;
-  margin-bottom: 20px;
 }
-
-.result-head span {
-  display: block;
-  margin-bottom: 4px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: #6b7a8f;
-  text-transform: uppercase;
-}
-
-.result-head h2 {
-  margin: 0 0 8px;
-  font-size: 26px;
-  font-weight: 700;
-  color: #1a2332;
-}
-
-.result-head p {
-  margin: 0;
-  color: #4a5a6e;
-  line-height: 1.7;
-  font-size: 14px;
-}
-
-.duration-badge {
-  padding: 6px 18px;
-  border-radius: 20px;
-  background: #f0f4ff;
-  color: #4a6cf7;
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  border: 1px solid #d6e0f5;
-}
-
-/* 进度面板 */
-.progress-panel {
-  padding: 16px 24px;
-  margin: 0 0 20px;
-  border-radius: 12px;
-  background: #f8f9fb;
-  border: 1px solid #e8ecf1;
-}
-
-.progress-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px 24px;
-  align-items: center;
-  margin-bottom: 12px;
-  color: #4a5a6e;
-  font-size: 13px;
-}
-
-.progress-stats strong {
-  font-size: 28px;
-  font-weight: 700;
-  color: #1a2332;
-}
-
-.progress-bar {
-  height: 6px;
-  border-radius: 20px;
-  background: #e8ecf1;
-  overflow: hidden;
-}
-
-.progress-fill {
-  height: 100%;
-  background: #4a6cf7;
-  border-radius: 20px;
-  transition: width 0.6s ease;
-}
-
-/* 路线步骤 */
-.roadmap-flow {
-  display: flex;
-  align-items: stretch;
-  gap: 10px;
-  overflow-x: auto;
-  padding: 16px 4px 24px;
-  scroll-behavior: smooth;
-}
-
-.roadmap-flow::-webkit-scrollbar {
-  height: 4px;
-}
-
-.roadmap-flow::-webkit-scrollbar-track {
-  background: #f0f2f5;
-  border-radius: 20px;
-}
-
-.roadmap-flow::-webkit-scrollbar-thumb {
-  background: #b0b8c8;
-  border-radius: 20px;
-}
-
-.road-step {
-  flex: 0 0 220px;
-  padding: 16px 20px;
-  border: 1px solid #e8ecf1;
-  border-radius: 14px;
-  background: #ffffff;
-  cursor: pointer;
-  transition: all 0.3s ease;
-  position: relative;
-}
-
-.road-step:hover {
-  transform: translateY(-3px);
-  border-color: #b0b8c8;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.04);
-}
-
-.road-step.active {
-  border-color: #4a6cf7;
-  box-shadow: 0 4px 20px rgba(74, 108, 247, 0.08);
-}
-
-.road-step.current {
-  border-color: #e6a000;
-  background: #fffcf0;
-}
-
-.road-step.completed {
-  border-color: #2e7d5e;
-  background: #f0f9f5;
-}
-
-.step-index {
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 10px;
-  background: #eef0f5;
-  color: #2c3e50;
-  font-weight: 700;
-  font-size: 14px;
-  margin-bottom: 10px;
-}
-
-.road-step .step-period {
-  display: block;
-  color: #6b7a8f;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-
-.road-step h3 {
-  margin: 4px 0 4px;
-  color: #1a2332;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.road-step p {
-  margin: 0 0 8px;
-  color: #4a5a6e;
-  line-height: 1.5;
-  font-size: 13px;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.step-status {
-  display: inline-block;
-  padding: 2px 12px;
-  border-radius: 20px;
-  background: #f0f2f5;
-  color: #4a5a6e;
-  font-size: 11px;
-  font-style: normal;
-  font-weight: 600;
-}
-
-.road-step.completed .step-status {
-  background: #2e7d5e;
-  color: #ffffff;
-}
-
-.road-step.current .step-status {
-  background: #e6a000;
-  color: #ffffff;
-}
-
-.road-step.active .step-status {
-  background: #4a6cf7;
-  color: #ffffff;
-}
-
-.step-resources-badge {
-  margin-top: 10px;
-  padding: 3px 12px;
-  border-radius: 20px;
-  background: #f0f4ff;
-  color: #4a6cf7;
-  font-size: 11px;
-  font-weight: 600;
-  display: inline-block;
-}
-
-.step-arrow {
-  flex: 0 0 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #b0b8c8;
-  font-size: 20px;
-  font-weight: 300;
-}
-
-/* 详情面板 */
-.detail-panel {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 24px 28px;
+.heading {
+  align-items: end;
+  padding-bottom: 24px;
   margin-bottom: 24px;
-  border-radius: 14px;
-  background: #f8f9fb;
-  border: 1px solid #e8ecf1;
+  border-bottom: 1px solid var(--border-default);
 }
-
-.detail-content {
-  flex: 1;
+.route-page h1,
+.route-page h2,
+.route-page h3,
+.route-page p {
+  margin: 0;
 }
-
-.detail-period {
-  display: block;
-  color: #6b7a8f;
-  font-size: 12px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
+.route-page h1 {
+  font: 650 clamp(34px, 4.5vw, 52px)/1.18 var(--font-display);
+  letter-spacing: -0.045em;
 }
-
-.detail-panel h3 {
-  margin: 4px 0 8px;
-  font-size: 20px;
-  font-weight: 700;
-  color: #1a2332;
+.route-page h2 {
+  font-size: clamp(20px, 2.5vw, 28px);
+  line-height: 1.45;
+  font-weight: 650;
+  letter-spacing: -0.025em;
 }
-
-.detail-panel p {
-  margin: 0 0 14px;
-  color: #4a5a6e;
-  line-height: 1.8;
-  font-size: 15px;
+.route-page h3 {
+  font-size: 18px;
 }
-
-.detail-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  flex-shrink: 0;
+.route-page p {
+  line-height: 1.75;
+  color: var(--text-secondary);
 }
-
-.detail-tags em {
-  padding: 4px 14px;
-  border-radius: 20px;
-  background: #f0f4ff;
-  color: #4a6cf7;
-  font-size: 12px;
-  font-style: normal;
-  font-weight: 600;
-}
-
-.node-actions {
-  display: flex;
-  gap: 10px;
-  margin-top: 4px;
-}
-
-/* 资源区域 - 四列布局 */
-.resource-section {
+.heading p,
+.empty p {
   margin-top: 8px;
 }
-
-.section-head {
-  margin-bottom: 20px;
+.route-page button,
+.route-page input,
+.route-page textarea,
+.route-page select {
+  font: inherit;
 }
-
-.section-head span {
-  display: block;
-  margin-bottom: 4px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: #6b7a8f;
-  text-transform: uppercase;
+.route-page button {
+  cursor: pointer;
 }
-
-.section-head h2 {
-  margin: 0 0 6px;
-  font-size: 22px;
-  font-weight: 700;
-  color: #1a2332;
+.route-page button:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
-
-.section-head p {
-  margin: 0;
-  color: #6b7a8f;
+.route-page :focus-visible,
+.rating input:focus-visible + span {
+  outline: 3px solid #bd881b;
+  outline-offset: 3px;
+}
+.primary,
+.secondary,
+.text,
+.checkpoint-link,
+.icon {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
   font-size: 14px;
+  line-height: 1.5;
+  text-decoration: none;
 }
-
-.resource-grid {
+.primary,
+.secondary {
+  padding: 9px 14px;
+  border-radius: 8px;
+  width: fit-content;
+}
+.primary {
+  background: var(--accent-hover);
+  color: #fff;
+  border: 1px solid var(--accent-hover);
+}
+.secondary,
+.icon {
+  background: #fffefa;
+  border: 1px solid var(--border-strong);
+  color: var(--accent-hover);
+}
+.text {
+  color: var(--accent-hover);
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+}
+.layout {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 29%);
+  gap: 20px;
+  align-items: start;
+}
+.main-column,
+.side {
+  display: grid;
   gap: 18px;
 }
-
-.resource-group {
-  padding: 18px 20px;
-  border-radius: 14px;
-  background: #f8f9fb;
-  border: 1px solid #e8ecf1;
-  transition: all 0.3s ease;
+.panel,
+.checkpoint {
+  background: #fffefa;
+  border: 1px solid var(--border-default);
+  border-radius: 16px;
+  min-width: 0;
+  padding: clamp(18px, 2.8vw, 30px);
 }
-
-.resource-group:hover {
-  border-color: #b0b8c8;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.02);
+.route-summary,
+.node {
+  scroll-margin-top: 80px;
 }
-
-.resource-group-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 14px;
+.route-summary h2 {
+  margin: 14px 0 4px;
 }
-
-.resource-icon {
-  width: 36px;
-  height: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 10px;
-  background: #f0f2f5;
-  font-size: 18px;
+.route-summary .course {
+  color: var(--accent-hover);
+  font-size: 13px;
+  font-weight: 620;
 }
-
-.resource-group h3 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: #1a2332;
+.progress-top {
+  margin: 22px 0 6px;
+  align-items: end;
+  color: var(--text-secondary);
+  font-size: 13px;
 }
-
-.resource-group-head span {
-  display: block;
-  color: #6b7a8f;
-  font-size: 11px;
-  font-weight: 400;
+.progress-top strong {
+  color: var(--accent-hover);
+  font-weight: 620;
+  font-size: 30px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
-
-.resource-list {
-  display: grid;
-  gap: 10px;
-}
-
-.resource-item {
+.route-page progress {
   display: block;
   width: 100%;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: #ffffff;
-  border: 1px solid #e8ecf1;
-  text-decoration: none;
-  transition: all 0.3s ease;
-  cursor: pointer;
-  color: inherit;
-  font: inherit;
-  text-align: left;
+  height: 6px;
+  border: 0;
+  background: #dce7db;
+  border-radius: 20px;
+  overflow: hidden;
+  accent-color: var(--accent-hover);
 }
-
-.resource-item:hover {
-  transform: translateY(-2px);
-  border-color: #4a6cf7;
-  box-shadow: 0 4px 16px rgba(74, 108, 247, 0.06);
+.route-page progress::-webkit-progress-bar {
+  background: #dce7db;
 }
-
-.resource-item strong {
-  display: block;
-  color: #1a2332;
-  font-size: 14px;
-  font-weight: 600;
+.route-page progress::-webkit-progress-value {
+  background: var(--accent-hover);
 }
-
-.resource-item span {
-  display: block;
-  color: #6b7a8f;
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.resource-item p {
-  margin: 4px 0 0;
-  color: #4a5a6e;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-/* 反馈面板 */
-.feedback-panel {
-  margin-top: 28px;
-  padding: 24px 28px;
-  border-radius: 14px;
-  background: #f8f9fb;
-  border: 1px solid #e8ecf1;
-}
-
-.feedback-success {
-  padding: 14px 20px;
-  border-radius: 10px;
-  background: #e6f5ed;
-  color: #1e5a44;
-  font-weight: 600;
-  font-size: 14px;
-}
-
-.feedback-rating {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.feedback-rating span {
-  font-weight: 600;
-  color: #1a2332;
-  font-size: 15px;
-}
-
-.rating-star {
-  width: 36px;
-  height: 36px;
-  border: 1px solid #d6dce6;
-  border-radius: 10px;
-  background: #ffffff;
-  cursor: pointer;
-  font-size: 18px;
-  transition: all 0.2s ease;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #d6dce6;
-}
-
-.rating-star:hover {
-  border-color: #e6a000;
-  transform: scale(1.05);
-}
-
-.rating-star.active {
-  background: #fffcf0;
-  border-color: #e6a000;
-  color: #e6a000;
-}
-
-.feedback-panel textarea {
-  width: 100%;
-  min-height: 80px;
-  resize: vertical;
-  border: 1px solid #d6dce6;
-  border-radius: 10px;
-  padding: 14px 16px;
-  box-sizing: border-box;
-  outline: none;
-  background: #ffffff;
-  color: #1a2332;
-  font-size: 14px;
-  line-height: 1.7;
-  font-family: inherit;
-  transition: all 0.3s ease;
-}
-
-.feedback-panel textarea:focus {
-  border-color: #4a6cf7;
-  box-shadow: 0 0 0 4px rgba(74, 108, 247, 0.06);
-}
-
-.feedback-panel .primary-button {
-  margin-top: 14px;
-}
-
-/* 响应式 */
-@media (max-width: 1200px) {
-  .resource-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-
-@media (max-width: 1024px) {
-  .main-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .hero-card h1 {
-    font-size: 30px;
-  }
-}
-
-@media (max-width: 768px) {
-  .learning-path-page {
-    padding: 16px;
-  }
-
-  .page-back-link {
-    left: 16px;
-    top: 16px;
-  }
-
-  .path-content {
-    padding-top: 44px;
-  }
-
-  .hero-card {
-    padding: 24px 20px;
-  }
-
-  .hero-card h1 {
-    font-size: 22px;
-  }
-
-  .history-card,
-  .profile-card,
-  .planner-card,
-  .result-card {
-    padding: 16px;
-  }
-
-  .history-item {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .resource-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .detail-panel {
-    flex-direction: column;
-  }
-
-  .road-step {
-    flex: 0 0 180px;
-  }
-
-  .result-head {
-    flex-direction: column;
-  }
-
-  .duration-badge {
-    align-self: flex-start;
-  }
-
-  .step-arrow {
-    display: none;
-  }
-
-  .panel-head {
-    flex-direction: column;
-  }
-
-  .roadmap-flow {
-    padding: 12px 2px 16px;
-  }
-}
-
-/* ?????????????????? */
-
-.history-error {
-  margin-top: 12px;
-}
-
-.action-row,
-.node-actions,
-.resource-actions {
-  display: flex;
+.summary-note {
   flex-wrap: wrap;
-  gap: 12px;
+  margin-top: 12px;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.summary-note span + span {
+  border-left: 1px solid var(--border-strong);
+  margin-left: 7px;
+  padding-left: 11px;
+}
+.timeline {
+  list-style: none;
+  padding: 0;
+  margin: 18px 0 0;
+}
+.timeline li {
+  position: relative;
+}
+.timeline li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 14px;
+  top: 39px;
+  bottom: -10px;
+  width: 2px;
+  background: #d9e2d7;
+}
+.node {
+  position: relative;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 11px 0;
+  color: var(--text-primary);
+}
+.marker {
+  border: 1px solid #b9c9bc;
+  background: #fafbf7;
+  color: var(--text-secondary);
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font: 500 13px var(--font-mono);
+  flex-shrink: 0;
+}
+.selected .marker,
+.done .marker {
+  color: #fff;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.node-name,
+.history-open,
+.ideas button {
+  display: grid;
+  gap: 4px;
+}
+.chevron {
+  margin-left: auto;
+  color: var(--text-secondary);
+  transition: transform 0.15s;
+}
+.selected .chevron {
+  transform: rotate(180deg);
+}
+.route-page small,
+.route-page .muted {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.node-content {
+  margin: 0 0 12px 40px;
+  background: #f2f5ed;
+  padding: 16px;
+  border-radius: 9px;
+}
+.node-content .node-goal {
+  margin-top: 7px;
+  font-size: 14px;
+}
+.actions,
+.profile-context {
+  flex-wrap: wrap;
+}
+.node-content .actions {
+  margin-top: 14px;
+  gap: 7px;
+}
+.node-content .secondary,
+.node-content .primary {
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.checkpoint {
+  background: #174e44;
+  color: #fff;
+  border-color: #174e44;
+}
+.emblem {
+  display: grid;
+  place-items: center;
+  background: #e6c77d;
+  color: #29483d;
+  width: 43px;
+  height: 43px;
+  border-radius: 11px;
+  margin-bottom: 18px;
+}
+.checkpoint p {
+  color: #deebe1;
+  margin: 8px 0 16px;
+}
+.checkpoint-link {
+  width: fit-content;
+  color: #fff;
+  font-weight: 620;
+}
+.planner,
+.empty {
+  margin-bottom: 18px;
+}
+.planner form,
+.edit,
+.feedback form {
+  display: grid;
+  gap: 13px;
   margin-top: 16px;
 }
-
-.form-tip,
-.error-text,
-.info-text {
-  margin: 12px 0 0;
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.form-tip,
-.info-text {
-  color: #6b7280;
-}
-
-.error-text,
-.error-block {
-  color: #b91c1c;
-}
-
-.pending-block,
-.error-block {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 120px;
-  border: 1px dashed #d1d5db;
-  border-radius: 18px;
-  background: #f9fafb;
-  color: #6b7280;
-  line-height: 1.7;
-  text-align: center;
-  padding: 16px;
-}
-
-.loaded-hint {
-  margin: 0 0 16px;
-  padding: 12px 16px;
-  border-radius: 14px;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  color: #065f46;
+.route-page form > label {
+  display: grid;
+  gap: 5px;
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 600;
+}
+.route-page textarea,
+.route-page select,
+.route-page form input:not([type='radio']) {
+  background: white;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text-primary);
+  padding: 10px;
+  width: 100%;
+}
+.route-page textarea {
+  resize: vertical;
   line-height: 1.6;
 }
-
-/* Unified product visual language */
-.learning-path-page { background: transparent; color: var(--text-primary); }
-.hero-card { padding: 44px 48px; border: 0; border-radius: 24px; background: linear-gradient(135deg, #171b2e, #292654 58%, #4338ca); box-shadow: var(--shadow-lg); }
-.hero-card h1 { color: #fff; }
-.hero-card .description { color: rgba(255,255,255,.72); }
-.hero-badge { background: rgba(255,255,255,.12); color: #c9c6ff; }
-.history-card, .profile-card, .planner-card, .result-card { border-color: var(--border-default); border-radius: 20px; box-shadow: var(--shadow-md); }
-.primary-button { background: var(--accent-primary); }
-.primary-button:hover:not(:disabled) { background: var(--accent-hover); box-shadow: 0 10px 24px rgba(99,91,255,.2); }
-
-/* Put planning before archives so the primary action stays above the fold. */
-.learning-path-page { padding: 28px 24px 72px; }
-.path-content { display: flex; width: min(100%, 1180px); max-width: none; flex-direction: column; padding-top: 0; }
-.hero-card { order: 1; margin-bottom: 18px; padding: 28px 34px; }
-.hero-card h1 { margin-bottom: 8px; font-size: 30px; }
-.hero-card .description { max-width: 760px; font-size: 14px; line-height: 1.7; }
-.hero-badge { margin-bottom: 10px; }
-.info-text { order: 2; }
-.main-grid { order: 3; grid-template-columns: minmax(300px, .72fr) minmax(0, 1.28fr); gap: 18px; margin-bottom: 18px; }
-.profile-card, .planner-card { padding: 24px; }
-.planner-card textarea { min-height: 150px; }
-.history-card { order: 4; margin-bottom: 18px; padding: 22px 24px; }
-.history-card .pending-block { min-height: 74px; }
-.result-card { order: 5; }
-
-@media (max-width: 820px) {
-  .main-grid { grid-template-columns: 1fr; }
+.route-page fieldset {
+  padding: 0;
+  margin: 0;
+  border: 0;
 }
-@media (max-width: 600px) {
-  .learning-path-page { padding: 18px 14px 48px; }
-  .hero-card { padding: 24px 20px; }
-  .hero-card h1 { font-size: 25px; }
-  .profile-card, .planner-card, .history-card { padding: 20px; }
+.feedback legend,
+.profile-context {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.feedback legend {
+  margin-bottom: 8px;
+}
+.rating {
+  display: inline-block;
+  position: relative;
+  cursor: pointer;
+  margin-right: 5px;
+}
+.rating input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.rating span {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+}
+.rating input:checked + span {
+  background: var(--accent-hover);
+  color: #fff;
+}
+.materials,
+.ideas {
+  margin-top: 14px;
+  border-top: 1px solid var(--border-default);
+  padding-top: 7px;
+}
+.materials a,
+.ideas button {
+  padding: 9px 0;
+  color: var(--accent-hover);
+}
+.materials a {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  text-decoration: none;
+}
+.ideas button {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+}
+.archive {
+  margin-top: 22px;
+}
+.history-item {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-default);
+}
+.history-item:last-child {
+  border: 0;
+  padding-bottom: 0;
+}
+.history-open {
+  flex: 1;
+  padding: 4px 0;
+  color: var(--text-primary);
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.icon {
+  border-radius: 7px;
+  padding: 7px;
+}
+.current {
+  color: var(--accent-hover);
+  font-size: 12px;
+  background: var(--accent-soft);
+  border-radius: 5px;
+  padding: 3px 8px;
+}
+.empty .primary {
+  margin-top: 13px;
+}
+.route-page .notice {
+  margin: 6px 0 16px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fff0df;
+  color: #794512;
+}
+.route-page .loading {
+  padding: 22px 0;
+}
+@media (max-width: 800px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+  .side {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 540px) {
+  .side {
+    grid-template-columns: 1fr;
+  }
+  .heading {
+    align-items: start;
+  }
+  .heading .primary {
+    white-space: nowrap;
+  }
+  .timeline-panel {
+    padding: 16px;
+  }
+  .node-content {
+    margin-left: 25px;
+    padding: 12px;
+  }
 }
 </style>

@@ -1,4 +1,4 @@
-/* Phase 3 — global visual harmonization (layout and behavior unchanged). */
+/* Common focus, status and action styles for learning views. */
 
 /* Page shells */
 .learning-path-page,
@@ -77,5 +77,5 @@ select:focus,
 .filter-input:focus {
   outline: none;
   border-color: var(--accent-primary);
-  box-shadow: 0 0 0 3px rgba(106, 82, 255, 0.12);
+  box-shadow: 0 0 0 3px rgb(20 101 87 / 15%);
 }

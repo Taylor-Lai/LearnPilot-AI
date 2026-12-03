@@ -1,18 +1,24 @@
 from __future__ import annotations
 
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
-from backend.app.api.profile import latest_profile, profile_payload, upsert_profile
+from backend.app.api.profile import (
+    PROFILE_INPUT_FIELDS,
+    latest_profile,
+    profile_payload,
+    require_own_account,
+    upsert_profile,
+)
 from backend.app.core.config import get_settings
-from backend.app.core.database import get_db
+from backend.app.core.database import get_db, utc_timestamp
 from backend.app.core.security import get_current_user
 from backend.app.models import (
     Course,
+    CourseResource,
+    KnowledgePoint,
     LearningPath,
     LearningPathNode,
     PathFeedback,
@@ -22,12 +28,15 @@ from backend.app.models import (
     User,
 )
 from backend.app.services.learning_service import learning_service
+from backend.app.services.platform_settings import require_features
+from backend.app.services.publication_visibility import current_points
 
 router = APIRouter(prefix="/path", tags=["path"])
 
 
 class PathGenerateRequest(BaseModel):
-    userId: str | int
+    course_id: int | None = Field(default=None, gt=0)
+    userId: int | None = None
     profile: dict = Field(default_factory=dict)
 
 
@@ -43,10 +52,17 @@ class PathFeedbackRequest(BaseModel):
     comment: str = ""
 
 
-def _path_or_404(db: Session, path_id: int, include_deleted: bool = False) -> LearningPath:
+class PathEditRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    goal: str = Field(min_length=1, max_length=4000)
+
+
+def _path_or_404(db: Session, path_id: int, user: User, *, allow_admin: bool = False) -> LearningPath:
     path = db.get(LearningPath, path_id)
-    if path is None or (not include_deleted and path.status == "deleted"):
+    if path is None or path.status == "deleted":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Learning path not found")
+    if path.user_id != user.id and not (allow_admin and (user.is_admin or user.role == "admin")):
+        raise HTTPException(status_code=403, detail="Learning path access denied")
     return path
 
 
@@ -75,32 +91,29 @@ def _local_nodes(profile: dict) -> list[dict]:
     goal = profile.get("goal") or "提升课程掌握度"
     focus = weak_points or [topic]
     nodes = []
-    step = 1
     for point in focus:
         nodes.append(
             {
                 "title": f"{point}基础概念",
-                "description": f"理解{point}的定义、关键术语、输入输出和典型应用场景。",
+                "description": f"梳理{point}的关键术语，找一个实例说明它们的含义。",
                 "objective": f"围绕“{goal}”掌握{point}的基础概念，并能用自己的话解释核心作用。",
                 "estimated_minutes": 30,
             }
         )
-        step += 1
         nodes.append(
             {
                 "title": f"{point}原理与练习",
                 "description": f"结合例题理解{point}的核心原理，完成针对性练习并记录易错点。",
-                "objective": f"完成{point}的原理推导、练习题和一次错题复盘。",
+                "objective": f"独立完成一道关于{point}的练习，并说明判断依据。",
                 "estimated_minutes": 45,
             }
         )
-        step += 1
     nodes.extend(
         [
             {
-                "title": f"{topic}代码实践",
-                "description": f"使用最小代码案例验证{topic}的关键流程和参数变化。",
-                "objective": f"完成一个可解释的{topic}代码案例，并记录输入、输出和实验结论。",
+                "title": f"{topic}应用任务",
+                "description": f"从实际情境中选择一个与{topic}有关的问题，尝试用所学方法解答。",
+                "objective": "提交一份案例分析，写明问题、采用的方法和支持结论的依据。",
                 "estimated_minutes": 50,
             },
             {
@@ -114,13 +127,102 @@ def _local_nodes(profile: dict) -> list[dict]:
     return nodes[:8]
 
 
+def _course_materials(db: Session, course_id: int):
+    return (
+        db.query(
+            CourseResource.id,
+            CourseResource.title,
+            CourseResource.resource_type,
+            CourseResource.knowledge_point_id,
+            CourseResource.resource_metadata,
+            func.substr(CourseResource.content, 1, 800).label("intro"),
+        )
+        .filter_by(course_id=course_id, status="published")
+        .order_by(CourseResource.id)
+        .all()
+    )
+
+
+def _material_excerpt(material) -> str:
+    return next(
+        (line.strip() for line in (material.intro or "").splitlines() if line.strip() and not line.startswith("#")),
+        "",
+    )
+
+
+def _material_points(material, point_names: dict[int, str]) -> list[str]:
+    names = (material.resource_metadata or {}).get("knowledge_points") or []
+    if isinstance(names, list) and names:
+        return [name for name in names if isinstance(name, str)]
+    name = point_names.get(material.knowledge_point_id)
+    return [name] if name else []
+
+
+def _course_nodes(db: Session, course_id: int, profile: dict) -> list[dict]:
+    points = (
+        db.query(KnowledgePoint).filter(KnowledgePoint.course_id == course_id, current_points())
+        .order_by(KnowledgePoint.id).all()
+    )
+    materials = _course_materials(db, course_id)
+    point_names = {point.id: point.name for point in points}
+    focus_text = " ".join(str(value) for value in [profile.get("goal") or "", *(profile.get("weak_points") or [])])
+    chapters = {}
+    for material in materials:
+        chapter_id = (material.resource_metadata or {}).get("chapter_id")
+        if chapter_id and material.resource_type in {"lecture", "lab"}:
+            chapters.setdefault(chapter_id, {})[material.resource_type] = material
+
+    nodes = []
+    for _, section in sorted(chapters.items()):
+        reading, lab = section.get("lecture"), section.get("lab")
+        material = reading or lab
+        names = _material_points(material, point_names)
+        focus = [name for name in names if name in focus_text]
+        objective = f"学习{'、'.join(names)}。" if names else ""
+        if focus:
+            objective += f"重点复习{'、'.join(focus)}。"
+        task = _material_excerpt(lab or material)
+        nodes.append(
+            {
+                "title": material.title,
+                "description": task,
+                "objective": objective + task,
+                "estimated_minutes": 45 if reading and lab else 25,
+            }
+        )
+    if nodes:
+        return nodes
+
+    # Imported courses may have individual topics or readings without chapters.
+    for point in points:
+        nodes.append(
+            {
+                "title": point.name,
+                "objective": f"解释{point.name}并举例说明。",
+                "description": point.description or point.name,
+                "estimated_minutes": 30,
+            }
+        )
+    if nodes:
+        return nodes
+    return [
+        {
+            "title": material.title,
+            "description": _material_excerpt(material),
+            "objective": f"阅读《{material.title}》，用自己的话写出要点。",
+            "estimated_minutes": 25,
+        }
+        for material in materials
+    ]
+
+
 def _ml_nodes(
     db: Session,
     user_id: int,
     course_id: int | None,
     profile: dict,
 ) -> tuple[str | None, list[dict]]:
-    if not get_settings().use_ml_service:
+    if course_id is None or not get_settings().use_ml_service:
         return None, []
     goal = profile.get("goal") or "提升课程掌握度"
     payload = learning_service.ml_adapter.build_recommend_payload(db, user_id, course_id, goal)
@@ -190,6 +292,7 @@ def _path_detail_payload(path: LearningPath, nodes: list[LearningPathNode]) -> d
         "path_id": path.id,
         "title": path.title,
         "goal": path.goal,
+        "course_id": path.course_id,
         "nodes": [_node_payload(node) for node in sorted(nodes, key=lambda item: item.step_order)],
         "edges": _edges(nodes),
     }
@@ -199,21 +302,31 @@ def _recalculate_progress(db: Session, path: LearningPath) -> tuple[int, int, in
     nodes = db.query(LearningPathNode).filter(LearningPathNode.path_id == path.id).all()
     completed_nodes = sum(1 for node in nodes if node.status == "completed")
     progress = round(completed_nodes * 100 / len(nodes)) if nodes else 0
-    path.progress = float(progress)
     return len(nodes), completed_nodes, progress
 
 
-@router.post("/generate")
-def generate_path(payload: PathGenerateRequest, db: Session = Depends(get_db)) -> dict:
-    user_id = int(payload.userId)
-    if db.get(User, user_id) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+@router.post("/generate", dependencies=[Depends(require_features("learningPathEnabled"))])
+def generate_path(
+    payload: PathGenerateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    user_id = require_own_account(current_user, payload.userId)
     try:
-        db_profile = upsert_profile(db, user_id, payload.profile)
-        course_name = payload.profile.get("course") or db_profile.course or ""
-        course = db.query(Course).filter(Course.name == course_name).first() if course_name else None
+        values = {k: v for k, v in payload.profile.items() if k in PROFILE_INPUT_FIELDS}
+        course = db.get(Course, payload.course_id) if payload.course_id is not None else None
+        if payload.course_id is not None and course is None:
+            raise HTTPException(404, "课程不存在")
+        if course:
+            values["course"] = course.name
+        db_profile = upsert_profile(db, user_id, values)
+        course_name = values.get("course") or db_profile.course or ""
+        if course is None and course_name:
+            course = db.query(Course).filter_by(name=course_name).order_by(Course.id).first()
         current_profile = profile_payload(db_profile)
         ml_title, nodes_data = _ml_nodes(db, user_id, course.id if course else None, current_profile)
+        if not nodes_data and course:
+            nodes_data = _course_nodes(db, course.id, current_profile)
         if not nodes_data:
             nodes_data = _local_nodes(current_profile)
 
@@ -256,17 +369,26 @@ def generate_path(payload: PathGenerateRequest, db: Session = Depends(get_db)) -
 
 
 @router.get("/detail")
-def get_path_detail(pathId: int = Query(gt=0), db: Session = Depends(get_db)) -> dict:
-    path = _path_or_404(db, pathId)
+def get_path_detail(
+    pathId: int = Query(gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    path = _path_or_404(db, pathId, current_user)
     nodes = db.query(LearningPathNode).filter(LearningPathNode.path_id == path.id).all()
     return _path_detail_payload(path, nodes)
 
 
 @router.get("/list")
-def list_paths(userId: int = Query(gt=0), db: Session = Depends(get_db)) -> dict:
+def list_paths(
+    userId: int | None = Query(None, gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    user_id = require_own_account(current_user, userId)
     paths = (
         db.query(LearningPath)
-        .filter(LearningPath.user_id == userId, LearningPath.status != "deleted")
+        .filter(LearningPath.user_id == user_id, LearningPath.status != "deleted")
         .order_by(LearningPath.created_at.desc())
         .all()
     )
@@ -283,6 +405,7 @@ def list_paths(userId: int = Query(gt=0), db: Session = Depends(get_db)) -> dict
             "title": path.title,
             "goal": path.goal,
             "course": courses.get(path.course_id, ""),
+            "course_id": path.course_id,
             "progress": round(path.progress or 0),
             "status": path.status,
             "created_at": path.created_at.isoformat() if path.created_at else None,
@@ -298,18 +421,35 @@ def delete_path(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict:
-    path = _path_or_404(db, pathId)
-    is_admin = bool(current_user.is_admin) or current_user.role == "admin"
-    if path.user_id != current_user.id and not is_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Learning path access denied")
+    path = _path_or_404(db, pathId, current_user, allow_admin=True)
     path.status = "deleted"
     db.commit()
     return {"success": True, "pathId": str(path.id), "path_id": path.id}
 
 
+@router.patch("/{path_id}")
+def edit_path(
+    path_id: int,
+    payload: PathEditRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    path = _path_or_404(db, path_id, current_user)
+    title, goal = payload.title.strip(), payload.goal.strip()
+    if not title or not goal:
+        raise HTTPException(422, "路径名称和目标不能为空")
+    path.title, path.goal = title, goal
+    db.commit()
+    return {"path_id": path.id, "title": path.title, "goal": path.goal}
+
+
 @router.post("/progress/update")
-def update_path_progress(payload: PathProgressUpdateRequest, db: Session = Depends(get_db)) -> dict:
-    path = _path_or_404(db, int(payload.pathId))
+def update_path_progress(
+    payload: PathProgressUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    path = _path_or_404(db, int(payload.pathId), current_user)
     node = _node_or_404(db, int(payload.nodeId))
     if node.path_id != path.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Node does not belong to path")
@@ -324,9 +464,11 @@ def update_path_progress(payload: PathProgressUpdateRequest, db: Session = Depen
         db.add(progress)
     progress.completed = payload.completed
     progress.status = "completed" if payload.completed else "in_progress"
-    progress.completed_at = datetime.utcnow() if payload.completed else None
+    progress.completed_at = utc_timestamp() if payload.completed else None
     node.status = progress.status
     _, _, percentage = _recalculate_progress(db, path)
+    path.progress = float(percentage)
+    path.status = "completed" if percentage == 100 else "active"
     db.commit()
     return {
         "success": True,
@@ -340,8 +482,12 @@ def update_path_progress(payload: PathProgressUpdateRequest, db: Session = Depen
 
 
 @router.get("/progress")
-def get_path_progress(pathId: int = Query(gt=0), db: Session = Depends(get_db)) -> dict:
-    path = _path_or_404(db, pathId)
+def get_path_progress(
+    pathId: int = Query(gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    path = _path_or_404(db, pathId, current_user)
     nodes = (
         db.query(LearningPathNode)
         .filter(LearningPathNode.path_id == path.id)
@@ -350,7 +496,6 @@ def get_path_progress(pathId: int = Query(gt=0), db: Session = Depends(get_db)) 
     )
     total, completed, percentage = _recalculate_progress(db, path)
     current = next((node for node in nodes if node.status != "completed"), None)
-    db.commit()
     return {
         "pathId": str(path.id),
         "path_id": path.id,
@@ -376,10 +521,49 @@ def _resource_keywords(node: LearningPathNode, profile: StudentProfile | None) -
     return keywords[:12]
 
 
-@router.get("/resources")
-def get_node_resources(nodeId: int = Query(gt=0), db: Session = Depends(get_db)) -> dict:
+def _course_node_resources(db: Session, course_id: int, node: LearningPathNode) -> list[dict]:
+    point_names = dict(
+        db.query(KnowledgePoint.id, KnowledgePoint.name).filter(KnowledgePoint.course_id == course_id, current_points()).all()
+    )
+    materials = _course_materials(db, course_id)
+    chapters = {(row.resource_metadata or {}).get("chapter_id") for row in materials if row.title == node.title} - {
+        None
+    }
+    text = " ".join((node.title, node.description or "", node.objective or "")).casefold()
+    matches = []
+    for material in materials:
+        exact = material.title == node.title
+        same_chapter = (material.resource_metadata or {}).get("chapter_id") in chapters
+        points = _material_points(material, point_names)
+        if exact or same_chapter or any(point.casefold() in text for point in points):
+            matches.append((not exact, not same_chapter, material.id, material))
+    return [
+        {
+            "id": material.id,
+            "course_id": course_id,
+            "title": material.title,
+            "type": material.resource_type,
+            "resource_type": material.resource_type,
+            "url": f"/resources?course={course_id}&open={material.id}",
+            "detail_url": f"/api/v1/courses/{course_id}/resources/{material.id}",
+            "open_type": "url",
+            "description": _material_excerpt(material),
+            "summary": _material_excerpt(material),
+        }
+        for _, _, _, material in sorted(matches)[:12]
+    ]
+
+
+@router.get("/resources", dependencies=[Depends(require_features("resourceRecommendEnabled"))])
+def get_node_resources(
+    nodeId: int = Query(gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
     node = _node_or_404(db, nodeId)
-    path = _path_or_404(db, node.path_id)
+    path = _path_or_404(db, node.path_id, current_user)
+    if path.course_id:
+        return {"nodeId": str(node.id), "node_id": node.id, "items": _course_node_resources(db, path.course_id, node)}
     profile = latest_profile(db, path.user_id)
     keywords = _resource_keywords(node, profile)
     query = db.query(ResourceCenter).filter(ResourceCenter.status == "published")
@@ -396,9 +580,6 @@ def get_node_resources(nodeId: int = Query(gt=0), db: Session = Depends(get_db))
             ]
         )
     resources = query.filter(or_(*clauses)).limit(12).all() if clauses else []
-    if not resources:
-        resources = query.order_by(ResourceCenter.views.desc(), ResourceCenter.id.asc()).limit(8).all()
-
     items = []
     for resource in resources:
         resource_type = (resource.resource_type or "").lower()
@@ -420,11 +601,14 @@ def get_node_resources(nodeId: int = Query(gt=0), db: Session = Depends(get_db))
     return {"nodeId": str(node.id), "node_id": node.id, "items": items}
 
 
-@router.get("/recommend")
-def recommend_paths(userId: int = Query(gt=0), db: Session = Depends(get_db)) -> dict:
-    if db.get(User, userId) is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    profile = profile_payload(latest_profile(db, userId))
+@router.get("/recommend", dependencies=[Depends(require_features("learningPathEnabled", "resourceRecommendEnabled"))])
+def recommend_paths(
+    userId: int | None = Query(None, gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    user_id = require_own_account(current_user, userId)
+    profile = profile_payload(latest_profile(db, user_id))
     weak_points = profile["weak_points"] or ["课程核心概念"]
     course = profile["course"] or "当前课程"
     goal = profile["goal"] or "提升课程掌握度"
@@ -445,8 +629,12 @@ def recommend_paths(userId: int = Query(gt=0), db: Session = Depends(get_db)) ->
 
 
 @router.post("/feedback")
-def submit_path_feedback(payload: PathFeedbackRequest, db: Session = Depends(get_db)) -> dict:
-    path = _path_or_404(db, int(payload.pathId))
+def submit_path_feedback(
+    payload: PathFeedbackRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    path = _path_or_404(db, int(payload.pathId), current_user)
     db.add(
         PathFeedback(
             path_id=path.id,

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import io
 import json
 import logging
@@ -21,6 +20,9 @@ from backend.app.core.config import get_settings
 from backend.app.core.database import SessionLocal, get_db
 from backend.app.core.security import optional_user
 from backend.app.models import (
+    Course,
+    CourseResource,
+    KnowledgePoint,
     ProducerArtifact,
     ProducerChatMessage,
     ProducerTask,
@@ -28,18 +30,25 @@ from backend.app.models import (
     User,
 )
 from backend.app.services.export_service import learning_resource_export_service
+from backend.app.services.platform_settings import require_features
+from backend.app.services.practice_runner import run_practice
 from backend.app.services.video_renderer import VideoRenderError, video_render_service
 
 router = APIRouter(prefix="/producer", tags=["producer"])
 logger = logging.getLogger(__name__)
 
-DEFAULT_TYPES = ["lecture", "mind_map", "exercise", "video", "code", "dataset", "roadmap"]
+OUTPUT_KEYS = {"lecture": "lecture", "mind_map": "mind_map", "exercise": "exercises", "video": "videos",
+               "code": "code_examples", "reading": "reading", "dataset": "datasets", "roadmap": "roadmap"}
+TYPE_NAMES = {"lecture": "讲义", "mind_map": "知识结构", "exercise": "练习题", "video": "视频",
+              "code": "代码示例", "reading": "拓展阅读", "dataset": "数据集", "roadmap": "学习路线"}
+DEFAULT_TYPES = list(OUTPUT_KEYS)
 
 
 class ProducerTaskRequest(BaseModel):
+    course_id: int | None = Field(default=None, gt=0)
     topic: str = Field(default="通用学习主题", max_length=255)
     requirement: str = ""
-    types: list[str] = Field(default_factory=lambda: list(DEFAULT_TYPES))
+    types: list[str] = Field(default_factory=lambda: list(DEFAULT_TYPES), min_length=1, max_length=20)
     task_type: str = Field(default="multi_agent_generation", max_length=64)
 
     model_config = ConfigDict(extra="allow")
@@ -53,7 +62,7 @@ class ProducerChatRequest(BaseModel):
 
 class ProducerRunRequest(BaseModel):
     language: str = Field(default="python", max_length=32)
-    code: str
+    code: str = Field(max_length=8192)
 
 
 def _matching_resources(
@@ -86,6 +95,8 @@ def _matching_resources(
                     ResourceCenter.tags.ilike(pattern),
                 ]
             )
+        if not conditions:
+            return []
         query = query.filter(or_(*conditions))
     return query.order_by(ResourceCenter.views.desc(), ResourceCenter.id.asc()).limit(limit).all()
 
@@ -99,6 +110,64 @@ def _resource_reference(resource: ResourceCenter) -> dict:
         "detail_url": f"/resources/{resource.id}",
         "description": resource.description or resource.summary or "",
     }
+
+
+def _course_sources(db: Session, course_id: int, topic: str) -> list[dict]:
+    """Rank published material inside the task's course; every result opens its stored text."""
+    rows = (
+        db.query(CourseResource, KnowledgePoint.name)
+        .outerjoin(KnowledgePoint, KnowledgePoint.id == CourseResource.knowledge_point_id)
+        .filter(CourseResource.course_id == course_id, CourseResource.status == "published")
+        .order_by(CourseResource.id)
+    )
+    query = topic.strip().casefold()
+    if len(query) < 2 or query in {"学习", "课程", "资料", "讲义", "教程", "入门", "学习资料"}:
+        return []
+    ranked = []
+    for resource, point in rows:
+        metadata = resource.resource_metadata or {}
+        tags = metadata.get("knowledge_points") or []
+        points = list(
+            dict.fromkeys(
+                [
+                    name
+                    for name in [*(tags if isinstance(tags, list) else [tags]), point]
+                    if isinstance(name, str) and name.strip()
+                ]
+            )
+        )
+        terms = [query, *(name.casefold() for name in points if len(name) >= 2 and name.casefold() in query)]
+        title, body = resource.title.casefold(), resource.content.casefold()
+        score = max(
+            (
+                4 * (term in title) + 3 * any(term in name.casefold() for name in points) + (term in body)
+                for term in terms
+            ),
+            default=0,
+        )
+        if not score:
+            continue
+        offset = next((body.index(term) for term in terms if term in body), 0)
+        excerpt = resource.content[max(0, offset - 65) : offset + 550].strip()
+        ranked.append(
+            (
+                score,
+                {
+                    "id": resource.id,
+                    "course_id": course_id,
+                    "title": resource.title,
+                    "type": resource.resource_type,
+                    "description": excerpt,
+                    "snippet": excerpt,
+                    "knowledge_points": points,
+                    "source": metadata.get("source_name") or resource.source or resource.title,
+                    "url": metadata.get("source_url") or "",
+                    "version": resource.version,
+                    "reader_url": f"/resources?course={course_id}&open={resource.id}",
+                },
+            )
+        )
+    return [item for _, item in sorted(ranked, key=lambda entry: (-entry[0], entry[1]["id"]))[:12]]
 
 
 def _roadmap_nodes(topic: str) -> list[dict]:
@@ -164,7 +233,7 @@ def _exercise_items(topic: str) -> list[dict]:
 
 def _video_items(db: Session, topic: str) -> list[dict]:
     resources = _matching_resources(db, topic, ["video"], limit=6)
-    items = [
+    return [
         {
             "title": resource.title,
             "url": resource.url or "",
@@ -172,20 +241,6 @@ def _video_items(db: Session, topic: str) -> list[dict]:
         }
         for resource in resources
         if resource.url
-    ]
-    if items:
-        return items
-    return [
-        {
-            "title": f"{topic} 基础公开视频",
-            "url": "https://www.youtube.com/watch?v=aircAruvnKk",
-            "description": "通过动画和直观示例理解神经网络的基本工作方式。",
-        },
-        {
-            "title": f"{topic} 深度学习公开课",
-            "url": "https://www.youtube.com/watch?v=IHZwWFHWa-w",
-            "description": "适合结合课程讲义进行拓展学习的公开视频。",
-        },
     ]
 
 
@@ -272,14 +327,15 @@ def _generated_animation(topic: str, scenes: list[dict] | None = None) -> dict:
         "scenes": normalized_scenes,
         "transcript": transcript,
     }
+
+
 def _python_code(topic: str) -> str:
     topic_literal = repr(topic)
     steps_literal = repr(["明确输入与输出", "拆解核心原理", "运行最小案例", "记录结果并复盘"])
     return f"""topic = {topic_literal}
 steps = {steps_literal}
 
-# 在线环境采用安全模式，因此直接输出可验证的结构化结果。
-print({{"topic": {topic_literal}, "steps": {steps_literal}}})
+print({{"topic": topic, "steps": steps}})
 """
 
 
@@ -289,38 +345,55 @@ def _code_items(topic: str, language: str) -> list[dict]:
         code = (
             f"const topic = {json.dumps(topic, ensure_ascii=False)};\n"
             'const steps = ["明确输入输出", "理解核心原理", "完成最小案例", "复盘结果"];\n'
-            "console.log({ topic, steps });\n"
+            "console.log(topic);\nconsole.log(steps);\n"
         )
         language_name = "javascript"
-    else:
+    elif normalized == "python":
         code = _python_code(topic)
         language_name = "python"
+    else:
+        literal = json.dumps(topic, ensure_ascii=False)
+        programs = {
+            "java": "class Exercise {\n  public static void main(String[] args) {\n"
+                    f"    System.out.println({literal});\n  }}\n}}",
+            "cpp": f"#include <iostream>\nint main() {{\n  std::cout << {literal} << '\\n';\n}}",
+            "html": f'<!doctype html>\n<html lang="zh-CN"><title>学习笔记</title>\n<h1>{escape(topic)}</h1></html>',
+            "sql": "SELECT '" + topic.replace("'", "''") + "' AS topic;",
+        }
+        language_name = "cpp" if normalized == "c++" else normalized
+        if language_name not in programs:
+            raise HTTPException(status_code=422, detail="不支持的示例语言")
+        code = programs[language_name]
     return [
         {
             "title": f"{topic} 最小示例",
             "code": code,
-            "explanation": f"该 {language_name} 示例用可运行的最小结构展示 {topic} 的学习与验证流程，可继续替换为具体算法实现。",
+            "language": language_name,
+            "explanation": f"编辑 {language_name} 示例中的学习主题，观察输出如何变化。",
         }
     ]
 
 
 def _dataset_items(keyword: str) -> list[dict]:
+    directory = {
+        "title": "UCI Machine Learning Repository",
+        "description": "公开数据集目录，可按问题类型、特征和样本规模筛选实验数据。",
+        "url": "https://archive.ics.uci.edu/",
+    }
+    if not re.search(r"卷积|视觉|图像|图象|手写|图片|cnn|vision|image|mnist|cifar", keyword, re.I):
+        return [directory]
     return [
         {
             "title": "MNIST",
-            "description": f"适合进行 {keyword} 入门实验的手写数字图像数据集。",
+            "description": "用于手写数字识别的灰度图像数据集。",
             "url": "https://www.kaggle.com/datasets/hojjatk/mnist-dataset",
         },
         {
             "title": "CIFAR-10",
-            "description": f"包含十类彩色图像，可用于 {keyword} 分类与模型对比实验。",
+            "description": "十类彩色图像，可用于分类与模型对比实验。",
             "url": "https://www.cs.toronto.edu/~kriz/cifar.html",
         },
-        {
-            "title": "UCI Machine Learning Repository",
-            "description": f"可按任务类型选择适合 {keyword} 实践的公开结构化数据集。",
-            "url": "https://archive.ics.uci.edu/",
-        },
+        directory,
     ]
 
 
@@ -346,6 +419,9 @@ def _lecture(topic: str, requirement: str, references: list[dict]) -> dict:
 ## 资源库参考
 {reference_text}
 """
+    excerpts = [f"**{item['title']}**\n\n{item['snippet']}" for item in references[:3] if item.get("snippet")]
+    if excerpts:
+        content += "\n\n## 课程材料选读\n\n" + "\n\n".join(excerpts)
     return {"title": f"{topic} 知识点讲解", "content": content, "references": references}
 
 
@@ -382,7 +458,7 @@ def _reading(topic: str, references: list[dict]) -> dict:
     }
 
 
-def _normalize_types(types: list[str]) -> list[str]:
+def _normalize_types(types: list[str], *, strict: bool = False) -> list[str]:
     aliases = {
         "exercises": "exercise",
         "code_example": "code",
@@ -393,56 +469,60 @@ def _normalize_types(types: list[str]) -> list[str]:
     normalized = []
     for item in types or DEFAULT_TYPES:
         value = aliases.get(str(item).strip().lower(), str(item).strip().lower())
-        if value and value not in normalized:
+        if value not in OUTPUT_KEYS:
+            if strict:
+                raise ValueError(f"不支持的资源类型：{value}")
+            continue
+        if value not in normalized:
             normalized.append(value)
     return normalized or list(DEFAULT_TYPES)
 
 
-def _build_task_result(db: Session, topic: str, requirement: str, requested_types: list[str]) -> dict:
-    references = [
-        _resource_reference(item) for item in _matching_resources(db, topic, ["document", "ppt", "video"], limit=8)
-    ]
+def _build_task_result(
+    db: Session, topic: str, requirement: str, requested_types: list[str], course: Course | None = None
+) -> dict:
+    references = (
+        _course_sources(db, course.id, topic)
+        if course
+        else [
+            _resource_reference(item) for item in _matching_resources(db, topic, ["document", "ppt", "video"], limit=8)
+        ]
+    )
+    builders = {
+        "lecture": lambda: _lecture(topic, requirement, references),
+        "mind_map": lambda: _mind_map(topic),
+        "exercise": lambda: _exercise_items(topic),
+        "reading": lambda: _reading(topic, references),
+        "video": lambda: (
+            [_generated_animation(topic)] if course else [_generated_animation(topic), *_video_items(db, topic)]
+        ),
+        "code": lambda: _code_items(topic, "python"),
+        "dataset": lambda: (
+            [item for item in references if item["type"] == "dataset"] if course else _dataset_items(topic)
+        ),
+        "roadmap": lambda: {"topic": topic, "nodes": _roadmap_nodes(topic)},
+    }
     result = {
         "topic": topic,
         "requirement": requirement,
         "requested_types": requested_types,
-        "lecture": _lecture(topic, requirement, references),
-        "mind_map": _mind_map(topic),
-        "exercises": _exercise_items(topic),
-        "reading": _reading(topic, references),
-        "videos": [_generated_animation(topic), *_video_items(db, topic)],
-        "code_examples": _code_items(topic, "python"),
-        "datasets": _dataset_items(topic),
-        "roadmap": {"topic": topic, "nodes": _roadmap_nodes(topic)},
         "reused_resources": references,
-        "agent_traces": [
-            {
-                "agent": "需求分析Agent",
-                "action": "解析主题、生成要求和资源类型",
-                "output": f"主题为 {topic}，计划生成 {len(requested_types)} 类学习产物。",
-            },
-            {
-                "agent": "资源生成Agent",
-                "action": "生成讲解、思维导图、阅读材料并检索资源库",
-                "output": f"复用资源库匹配项 {len(references)} 条，并完成结构化学习材料。",
-            },
-            {
-                "agent": "练习题Agent",
-                "action": "围绕核心概念生成分层练习",
-                "output": f"已生成 {len(_exercise_items(topic))} 道选择与简答练习。",
-            },
-            {
-                "agent": "代码案例Agent",
-                "action": "生成安全、可阅读的最小代码案例",
-                "output": "已生成 Python 最小案例，运行接口采用模拟执行模式。",
-            },
-            {
-                "agent": "质量评估Agent",
-                "action": "检查内容完整性、类型覆盖和链接可用字段",
-                "output": "结果包含路线、讲解、练习、视频、代码和数据集，结构检查通过。",
-            },
-        ],
+        "agent_traces": [],
     }
+    if course:
+        result.update(course_id=course.id, course_name=course.name)
+    trace = result["agent_traces"]
+    trace.append({"agent": "需求分析", "action": "确定交付内容", "output": f"已选择 {len(requested_types)} 类产物。"})
+    trace.append(
+        {
+            "agent": "资料检索",
+            "action": f"检索《{course.name}》已发布资料" if course else "查找公共资料库",
+            "output": f"匹配到 {len(references)} 份参考资料。",
+        }
+    )
+    for kind in requested_types:
+        result[OUTPUT_KEYS[kind]] = builders[kind]()
+        trace.append({"agent": "资源生成", "action": TYPE_NAMES[kind], "output": "已构建初始内容。"})
     return result
 
 
@@ -467,8 +547,25 @@ def _ml_generation_payload(
     topic: str,
     requirement: str,
     student_id: str,
+    result: dict | None = None,
 ) -> dict:
-    resources = _matching_resources(db, topic, limit=12)
+    result = result or {}
+    context = {"requirement": requirement or f"系统学习 {topic}"}
+    if result.get("course_id") is not None:
+        context.update(course_id=result["course_id"], course_name=result["course_name"])
+        resources = [
+            {
+                "resource_id": f"course_resource:{item['id']}",
+                "title": item["title"],
+                "knowledge_points": item["knowledge_points"] or [topic],
+                "content": item["snippet"],
+                "url": item["reader_url"],
+                "tags": [item["type"]],
+            }
+            for item in result["reused_resources"]
+        ]
+    else:
+        resources = [_ml_resource_payload(resource, topic) for resource in _matching_resources(db, topic, limit=12)]
     return {
         "student": {
             "student_id": student_id,
@@ -476,9 +573,9 @@ def _ml_generation_payload(
             "goals": [requirement or f"系统学习 {topic}"],
             "preferred_styles": ["text", "example", "quiz"],
         },
-        "resources": [_ml_resource_payload(resource, topic) for resource in resources] or None,
+        "resources": resources,
         "knowledge_graph": [{"name": topic, "prerequisites": [], "importance": 1.0}],
-        "course_context": {"requirement": requirement or f"系统学习 {topic}"},
+        "course_context": context,
     }
 
 
@@ -487,8 +584,18 @@ def _merge_ml_generation(result: dict, ml_result: dict) -> dict:
     if not cards:
         return result
     card = cards[0]
+    if result.get("course_id") is not None:
+        permitted = {f"course_resource:{item['id']}" for item in result["reused_resources"]}
+        if any(entry.get("resource_id") not in permitted for entry in card.get("rag_context") or []):
+            result["generation_fallback"] = True
+            result["agent_traces"].append({"agent": "来源核对", "action": "核对本课程资料", "output": "生成服务的引用与课程来源不符，已保留本地结果。"})
+            return result
     bundle = card.get("resource_bundle") or {}
     formats = bundle.get("formats") or {}
+    requested = set(result.get("requested_types") or DEFAULT_TYPES)
+    format_kinds = {"lecture": "lecture", "slide_deck": "lecture", "mind_map": "mind_map",
+                    "quiz_bank": "exercise", "video_storyboard": "video", "lab": "code", "project": "code"}
+    formats = {name: data for name, data in formats.items() if format_kinds.get(name) in requested}
 
     lecture = formats.get("lecture") or {}
     if lecture.get("markdown"):
@@ -510,7 +617,7 @@ def _merge_ml_generation(result: dict, ml_result: dict) -> dict:
 
     quiz = formats.get("quiz_bank") or {}
     if quiz.get("questions"):
-        result["exercises"] = [
+        exercises = [
             {
                 "id": item.get("id"),
                 "type": item.get("type", "short_answer"),
@@ -523,6 +630,8 @@ def _merge_ml_generation(result: dict, ml_result: dict) -> dict:
             for item in quiz["questions"]
             if isinstance(item, dict) and item.get("prompt")
         ]
+        if exercises:
+            result["exercises"] = exercises
 
     storyboard = formats.get("video_storyboard") or {}
     if storyboard.get("scenes"):
@@ -530,7 +639,10 @@ def _merge_ml_generation(result: dict, ml_result: dict) -> dict:
         existing_videos = result.get("videos") or []
         result["videos"] = [generated_video, *[item for item in existing_videos if not item.get("generated")]]
 
-    result["resource_bundle"] = bundle
+    result["resource_bundle"] = {
+        **bundle, "formats": formats,
+        "manifest": [item for item in bundle.get("manifest", []) if item.get("type") in formats],
+    }
     result["generation_quality"] = card.get("quality_check") or {}
     result["review_cycle"] = card.get("review_cycle") or {}
     result["safety_meta"] = card.get("safety_meta") or {}
@@ -547,7 +659,7 @@ def _enrich_with_ml(
     student_id: str,
 ) -> dict:
     try:
-        ml_result = MLServiceClient().generate(_ml_generation_payload(db, topic, requirement, student_id))
+        ml_result = MLServiceClient().generate(_ml_generation_payload(db, topic, requirement, student_id, result))
         return _merge_ml_generation(result, ml_result)
     except MLServiceUnavailable as exc:
         result["agent_traces"].append(
@@ -563,57 +675,45 @@ def _enrich_with_ml(
 
 def _artifact_rows(task_id: str, result: dict, requested_types: list[str]) -> list[ProducerArtifact]:
     artifacts = []
-    mapping = {
-        "lecture": ("lecture", result["lecture"]["title"], result["lecture"]["content"], ""),
-        "mind_map": ("mind_map", result["mind_map"]["title"], result["mind_map"]["content"], ""),
-        "exercise": (
-            "exercise",
-            f"{result['topic']} 练习题",
-            json.dumps(result["exercises"], ensure_ascii=False),
-            "",
-        ),
-        "reading": ("reading", result["reading"]["title"], result["reading"]["content"], ""),
-        "roadmap": (
-            "roadmap",
-            f"{result['topic']} 学习路线图",
-            json.dumps(result["roadmap"], ensure_ascii=False),
-            "",
-        ),
-        "code": (
-            "code",
-            result["code_examples"][0]["title"],
-            result["code_examples"][0]["code"],
-            "",
-        ),
-        "video": (
-            "video",
-            result["videos"][0]["title"],
-            result["videos"][0]["description"],
-            result["videos"][0]["url"],
-        ),
-        "dataset": (
-            "dataset",
-            result["datasets"][0]["title"],
-            result["datasets"][0]["description"],
-            result["datasets"][0]["url"],
-        ),
-    }
-    for requested_type in requested_types:
-        artifact_data = mapping.get(requested_type)
-        if artifact_data is None:
+    for kind in requested_types:
+        value = result.get(OUTPUT_KEYS[kind])
+        if not value:
             continue
-        artifact_type, title, content, url = artifact_data
-        artifacts.append(
-            ProducerArtifact(
-                task_id=task_id,
-                artifact_type=artifact_type,
-                title=title,
-                content=content,
-                url=url,
-                metadata_json={"topic": result["topic"], "source": "producer_multi_agent"},
-            )
+        item = value[0] if isinstance(value, list) else value
+        structured = kind in {"exercise", "roadmap"}
+        content = json.dumps(value, ensure_ascii=False) if structured else (
+            item.get("content") or item.get("code") or item.get("description") or ""
         )
+        artifacts.append(ProducerArtifact(
+            task_id=task_id, artifact_type=kind, title=item.get("title") or f"{result['topic']} {TYPE_NAMES[kind]}",
+            content=content, url=item.get("url") or "",
+            metadata_json={"topic": result["topic"], "source": "producer_multi_agent"},
+        ))
     return artifacts
+
+
+def _delivery_checks(result: dict, requested_types: list[str]) -> list[dict]:
+    """Describe verifiable structural checks independently of the optional model review."""
+    checks = []
+    for kind in requested_types:
+        value = result.get(OUTPUT_KEYS[kind])
+        valid = bool(value)
+        if kind in {"lecture", "reading"}:
+            valid = isinstance(value, dict) and bool(value.get("content"))
+        elif kind == "exercise":
+            valid = valid and all(item.get("question") and item.get("answer") for item in value)
+        elif kind == "code":
+            valid = valid and all(item.get("code") for item in value)
+        elif kind == "video":
+            valid = valid and all(item.get("animation_html") or item.get("url") for item in value)
+        elif kind == "roadmap":
+            valid = isinstance(value, dict) and bool(value.get("nodes"))
+        elif kind == "mind_map":
+            valid = isinstance(value, dict) and bool(value.get("nodes") or value.get("content"))
+        elif kind == "dataset":
+            valid = valid and all(item.get("url") for item in value)
+        checks.append({"type": kind, "label": TYPE_NAMES[kind], "passed": bool(valid)})
+    return checks
 
 
 def _task_or_404(db: Session, task_id: str) -> ProducerTask:
@@ -645,7 +745,11 @@ def _execute_producer_task(db: Session, task_id: str) -> None:
         task.error_message = None
         db.commit()
 
-        result = _build_task_result(db, task.topic, task.requirement or "", requested_types)
+        course_id = seed_payload.get("course_id")
+        course = db.get(Course, course_id) if course_id is not None else None
+        if course_id is not None and course is None:
+            raise ValueError("所选课程已不可用")
+        result = _build_task_result(db, task.topic, task.requirement or "", requested_types, course)
         task.result_json = result
         task.progress = 45
         db.commit()
@@ -700,7 +804,7 @@ def _execute_producer_task(db: Session, task_id: str) -> None:
 
         db.query(ProducerArtifact).filter(ProducerArtifact.task_id == task_id).delete()
         db.add_all(_artifact_rows(task_id, result, requested_types))
-        task.result_json = result
+        task.result_json = {**result, "delivery_checks": _delivery_checks(result, requested_types)}
         task.status = "completed"
         task.progress = 100
         task.error_message = None
@@ -782,7 +886,7 @@ def _cancel_queued_job(task_id: str) -> None:
         return
 
 
-@router.post("/task")
+@router.post("/task", dependencies=[Depends(require_features("multiAgentEnabled"))])
 def create_task(
     payload: ProducerTaskRequest,
     db: Session = Depends(get_db),
@@ -790,7 +894,16 @@ def create_task(
 ) -> dict:
     task_id = uuid4().hex
     topic = payload.topic.strip() or "通用学习主题"
-    requested_types = _normalize_types(payload.types)
+    try:
+        requested_types = _normalize_types(payload.types, strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    seed = {"requested_types": requested_types}
+    if payload.course_id is not None:
+        course = db.get(Course, payload.course_id)
+        if course is None:
+            raise HTTPException(status_code=404, detail="所选课程不存在")
+        seed.update(course_id=course.id, course_name=course.name)
     task = ProducerTask(
         task_id=task_id,
         user_id=current_user.id if current_user else None,
@@ -799,7 +912,7 @@ def create_task(
         task_type=payload.task_type,
         status="pending",
         progress=0,
-        result_json={"requested_types": requested_types},
+        result_json=seed,
     )
     db.add(task)
     db.commit()
@@ -846,6 +959,8 @@ def list_student_tasks(
                 "task_id": task.task_id,
                 "topic": task.topic,
                 "requirement": task.requirement or "",
+                "course_id": (task.result_json or {}).get("course_id"),
+                "course_name": (task.result_json or {}).get("course_name"),
                 "status": task.status,
                 "progress": int(task.progress or 0),
                 "task_type": task.task_type,
@@ -880,6 +995,8 @@ def get_task(
         "task_id": task.task_id,
         "status": task.status,
         "progress": task.progress,
+        "course_id": (task.result_json or {}).get("course_id"),
+        "course_name": (task.result_json or {}).get("course_name"),
         "created_at": task.created_at.isoformat() if task.created_at else None,
         "updated_at": task.updated_at.isoformat() if task.updated_at else None,
         "error_message": task.error_message,
@@ -907,7 +1024,7 @@ def cancel_task(
     return {"task_id": task_id, "status": "cancelled", "progress": int(task.progress or 0)}
 
 
-@router.post("/task/{task_id}/retry")
+@router.post("/task/{task_id}/retry", dependencies=[Depends(require_features("multiAgentEnabled"))])
 def retry_task(
     task_id: str,
     db: Session = Depends(get_db),
@@ -925,7 +1042,7 @@ def retry_task(
     task.status = "pending"
     task.progress = 0
     task.error_message = None
-    task.result_json = {"requested_types": requested_types}
+    task.result_json = {"requested_types": requested_types, **{key: existing[key] for key in ("course_id", "course_name") if key in existing}}
     db.commit()
 
     queued = _enqueue_producer_task(task_id)
@@ -1011,7 +1128,7 @@ def stream_task_video(
     )
 
 
-@router.post("/chat")
+@router.post("/chat", dependencies=[Depends(require_features("multiAgentEnabled"))])
 def producer_chat(payload: ProducerChatRequest, db: Session = Depends(get_db)) -> dict:
     session_id = payload.session_id or uuid4().hex
     message = payload.message.strip()
@@ -1030,17 +1147,17 @@ def producer_chat(payload: ProducerChatRequest, db: Session = Depends(get_db)) -
     return {"session_id": session_id, "reply": reply}
 
 
-@router.get("/roadmap")
+@router.get("/roadmap", dependencies=[Depends(require_features("multiAgentEnabled"))])
 def get_roadmap(topic: str = Query(min_length=1, max_length=255)) -> dict:
     return {"topic": topic, "nodes": _roadmap_nodes(topic)}
 
 
-@router.get("/exercises")
+@router.get("/exercises", dependencies=[Depends(require_features("multiAgentEnabled"))])
 def get_exercises(topic: str = Query(min_length=1, max_length=255)) -> dict:
     return {"topic": topic, "items": _exercise_items(topic)}
 
 
-@router.get("/videos")
+@router.get("/videos", dependencies=[Depends(require_features("multiAgentEnabled"))])
 def get_videos(
     topic: str = Query(min_length=1, max_length=255),
     db: Session = Depends(get_db),
@@ -1048,7 +1165,7 @@ def get_videos(
     return {"topic": topic, "items": _video_items(db, topic)}
 
 
-@router.get("/code")
+@router.get("/code", dependencies=[Depends(require_features("multiAgentEnabled"))])
 def get_code(
     topic: str = Query(min_length=1, max_length=255),
     language: str = Query(default="python", max_length=32),
@@ -1056,43 +1173,11 @@ def get_code(
     return {"topic": topic, "language": language.lower(), "items": _code_items(topic, language)}
 
 
-def _simulate_python_output(code: str) -> tuple[bool, str, str]:
-    try:
-        tree = ast.parse(code)
-    except SyntaxError as exc:
-        return False, "", f"语法检查失败：{exc.msg}"
-
-    output_lines = []
-    for node in tree.body:
-        if not (
-            isinstance(node, ast.Expr)
-            and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Name)
-            and node.value.func.id == "print"
-        ):
-            continue
-        values = []
-        for argument in node.value.args:
-            try:
-                values.append(str(ast.literal_eval(argument)))
-            except (ValueError, TypeError):
-                values.append("<表达式结果>")
-        output_lines.append(" ".join(values))
-    output = "\n".join(output_lines) or "模拟运行完成（安全模式未执行用户代码）"
-    return True, output, ""
-
-
 @router.post("/run")
 def run_code(payload: ProducerRunRequest) -> dict:
-    language = payload.language.lower()
-    if language == "python":
-        success, output, error = _simulate_python_output(payload.code)
-    else:
-        literal = re.search(r"console\.log\(\s*(['\"])(.*?)\1\s*\)", payload.code, re.DOTALL)
-        success, output, error = True, literal.group(2) if literal else "模拟运行完成（安全模式未执行用户代码）", ""
-    return {"success": success, "output": output, "error": error}
+    return run_practice(payload.language, payload.code)
 
 
-@router.get("/datasets")
+@router.get("/datasets", dependencies=[Depends(require_features("multiAgentEnabled"))])
 def get_datasets(keyword: str = Query(min_length=1, max_length=255)) -> dict:
     return {"keyword": keyword, "items": _dataset_items(keyword)}

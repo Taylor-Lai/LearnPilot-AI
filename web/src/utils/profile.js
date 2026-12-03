@@ -25,7 +25,7 @@ export function normalizeProfileResult(raw = {}) {
   const goalProgress =
     typeof data.goal === 'object' && data.goal?.progress != null
       ? Number(data.goal.progress)
-      : Number(data.goal_progress ?? dashboard.goal?.progress ?? 0)
+      : data.goal_progress == null ? null : Number(data.goal_progress)
 
   const goalAnalysis =
     (typeof data.goal === 'object' ? data.goal?.analysis : '') ||

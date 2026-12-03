@@ -2,6 +2,8 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { getStoredUserInfo, isAdminUser } from '../utils/user'
 
 import HomeView from '../views/HomeView.vue'
+import { loadCourse } from '../stores/courseCatalog'
+import { legacyCourse } from '../utils/courseReading'
 
 const AuthView = () => import('../views/AuthView.vue')
 const ProfileBuilder = () => import('../views/ProfileBuilder.vue')
@@ -19,9 +21,17 @@ const AdminTasks = () => import('../views/AdminTasks.vue')
 const AiTutor = () => import('../views/AiTutor.vue')
 const EvaluationView = () => import('../views/EvaluationView.vue')
 const NotFoundView = () => import('../views/NotFoundView.vue')
+const CourseView = () => import('../views/CourseView.vue')
 
-const routeTitles = {
-  home: '首页',
+export const routeTitles = {
+  creator: '创作中心',
+  courseEditor: '课程编辑器',
+  home: '学习工作台',
+  course: '课程总览',
+  courseCatalog: '课程中心',
+  catalogCourse: '课程总览',
+  catalogChapter: '章节阅读',
+  chapter: '章节阅读',
   resources: '资源中心',
   profileBuilder: '学习画像',
   multiAgentResource: '智能资源生成',
@@ -43,8 +53,37 @@ const routeTitles = {
 
 const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to, from, saved) {
+    if (saved) return saved
+    if (['chapter', 'catalogChapter'].includes(to.name) && to.hash) {
+      const point = document.getElementById(to.hash.slice(1))
+      if (point) return { el: point, top: 75 }
+    }
+    if (to.path !== from.path) return { top: 0 }
+  },
 
   routes: [
+    {
+      path: '/creator',
+      name: 'creator',
+      component: () => import('../views/CreatorLibraryView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/creator/:id',
+      name: 'courseEditor',
+      component: () => import('../views/CourseEditorView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/courses',
+      name: 'courseCatalog',
+      component: () => import('../views/CourseCatalogView.vue'),
+    },
+    { path: '/courses/:courseSlug', name: 'catalogCourse', component: CourseView },
+    { path: '/courses/:courseSlug/:chapter', name: 'catalogChapter', component: CourseView },
+    { path: '/course', name: 'course', component: CourseView },
+    { path: '/course/:chapter', name: 'chapter', component: CourseView },
     {
       path: '/',
       name: 'home',
@@ -154,7 +193,33 @@ const router = createRouter({
   ],
 })
 
-router.beforeEach((to, from, next) => {
+router.beforeEach(async (to, from, next) => {
+  if (['course', 'chapter', 'catalogCourse', 'catalogChapter'].includes(to.name)) {
+    try {
+      const entry = await loadCourse(to.params.courseSlug || legacyCourse)
+      to.meta.courseEntry = entry
+      if (
+        !entry.course_id &&
+        to.params.chapter &&
+        !entry.chapters.some((ch) => ch.id === to.params.chapter)
+      ) {
+        return next({
+          name: 'notFound',
+          params: { pathMatch: to.path.slice(1).split('/') },
+          replace: true,
+        })
+      }
+    } catch (error) {
+      if (error.status === 404) {
+        return next({
+          name: 'notFound',
+          params: { pathMatch: to.path.slice(1).split('/') },
+          replace: true,
+        })
+      }
+      // Preserve the share link and let the reader retry a transient network failure.
+    }
+  }
   const token = localStorage.getItem('token')
   const userInfo = getStoredUserInfo()
   const isAdmin = isAdminUser(userInfo)
@@ -176,11 +241,6 @@ router.beforeEach((to, from, next) => {
   }
 
   next()
-})
-
-router.afterEach((to) => {
-  const title = routeTitles[to.name] || '个性化学习平台'
-  document.title = `${title} · 汇知灵创`
 })
 
 export default router

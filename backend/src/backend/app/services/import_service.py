@@ -7,6 +7,7 @@ import re
 from sqlalchemy.orm import Session
 
 from backend.app.models import CourseResource, ImportJob, KnowledgePoint, Question, ResourceChunk
+from backend.app.services.assessment import prepare_question
 
 
 class ResourceImportService:
@@ -81,14 +82,15 @@ class ResourceImportService:
         for item in items:
             if not isinstance(item, dict) or not item.get("stem"):
                 continue
+            stem, answer = prepare_question(str(item["stem"]), item.get("options"), item.get("answer"))
             point = self._match_knowledge_point(db, course_id, " ".join(str(item.get(key, "")) for key in item))
             db.add(
                 Question(
                     course_id=course_id,
                     knowledge_point_id=point.id if point else None,
                     question_type=str(item.get("question_type") or item.get("type") or "short_answer"),
-                    stem=str(item["stem"]),
-                    answer=str(item.get("answer") or ""),
+                    stem=stem,
+                    answer=answer,
                     explanation=str(item.get("explanation") or ""),
                     difficulty=float(item.get("difficulty") or 0.5),
                     source=filename,

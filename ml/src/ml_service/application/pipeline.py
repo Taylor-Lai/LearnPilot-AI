@@ -39,6 +39,7 @@ class LearningMLPipeline:
         preferred_styles: list[str] | None = None,
         previous_mastery: dict[str, float] | None = None,
         top_k: int = 6,
+        path_only: bool = False,
     ) -> dict:
         normalized_diagnostics, diagnosis_trace = self.diagnosis_agent.analyze(diagnostics)
         profile, profile_trace = self.profile_agent.update(
@@ -49,14 +50,40 @@ class LearningMLPipeline:
             preferred_styles=preferred_styles,
             previous_mastery=previous_mastery,
         )
+        path, planning_trace = self.planning_agent.plan(profile, self.knowledge_graph, self.resources)
+        path_result = {
+            "profile": self._profile_payload(profile),
+            "learning_path": [
+                {
+                    "knowledge_point": step.knowledge_point,
+                    "target_mastery": step.target_mastery,
+                    "rationale": step.rationale,
+                    "resources": [rec.resource.title for rec in step.resources],
+                    "estimated_minutes": step.estimated_minutes,
+                    "checkpoint": step.checkpoint,
+                    "prerequisites": list(step.prerequisites),
+                }
+                for step in path
+            ],
+            "knowledge_graph": [
+                {
+                    "name": node.name,
+                    "prerequisites": list(node.prerequisites),
+                    "importance": node.importance,
+                    "mastery": profile.mastery.get(node.name, 0.5),
+                }
+                for node in self.knowledge_graph
+            ],
+        }
+        if path_only:
+            return {**path_result, "agent_traces": [planning_trace.__dict__]}
+
         recommendations, recommendation_trace = self.recommendation_agent.recommend(
             profile, self.resources, top_k=top_k, history=events
         )
-        path, planning_trace = self.planning_agent.plan(profile, self.knowledge_graph, self.resources)
         cards, generation_trace = self.generation_agent.generate_cards(profile, path, self.resources)
-
         return {
-            "profile": self._profile_payload(profile),
+            **path_result,
             "recommendations": [
                 {
                     "resource_id": item.resource.resource_id,
@@ -70,33 +97,12 @@ class LearningMLPipeline:
                 }
                 for item in recommendations
             ],
-            "learning_path": [
-                {
-                    "knowledge_point": step.knowledge_point,
-                    "target_mastery": step.target_mastery,
-                    "rationale": step.rationale,
-                    "resources": [rec.resource.title for rec in step.resources],
-                    "estimated_minutes": step.estimated_minutes,
-                    "checkpoint": step.checkpoint,
-                    "prerequisites": list(step.prerequisites),
-                }
-                for step in path
-            ],
             "generated_cards": cards,
             "generated_resources": [card["resource_bundle"] for card in cards if card.get("resource_bundle")],
             "retrieval_evidence": [context for card in cards for context in card.get("rag_context", [])],
             "generation_quality": self._generation_quality(cards),
             "model_meta": self.recommendation_agent.status(),
             "counterfactual_explanations": self._counterfactuals(profile, recommendations[:3]),
-            "knowledge_graph": [
-                {
-                    "name": node.name,
-                    "prerequisites": list(node.prerequisites),
-                    "importance": node.importance,
-                    "mastery": profile.mastery.get(node.name, 0.5),
-                }
-                for node in self.knowledge_graph
-            ],
             "agent_traces": [
                 diagnosis_trace.__dict__,
                 profile_trace.__dict__,
@@ -195,6 +201,7 @@ class LearningMLPipeline:
         preferred_styles: list[str] | None = None,
         previous_mastery: dict[str, float] | None = None,
         top_k: int = 6,
+        path_only: bool = False,
     ) -> dict:
         before = self.run_learning_loop(
             student_id,
@@ -203,6 +210,7 @@ class LearningMLPipeline:
             preferred_styles=preferred_styles,
             previous_mastery=previous_mastery,
             top_k=top_k,
+            path_only=path_only,
         )
         after = self.run_learning_loop(
             student_id,
@@ -212,6 +220,7 @@ class LearningMLPipeline:
             preferred_styles=preferred_styles,
             previous_mastery=before["profile"]["mastery"],
             top_k=top_k,
+            path_only=path_only,
         )
         return {
             "before": before,

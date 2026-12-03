@@ -1,9 +1,15 @@
 from collections.abc import Generator
+from datetime import UTC, datetime
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from backend.app.core.config import get_settings
+
+
+def utc_timestamp() -> datetime:
+    """Database timestamps use UTC in timezone-naive DateTime columns."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class Base(DeclarativeBase):
@@ -262,3 +268,31 @@ def ensure_ml_profile_answer_columns() -> None:
             if column_name not in existing:
                 quoted_column = f"{quote}{column_name}{quote}"
                 connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {quoted_column} {column_type}"))
+
+        # Retried submissions from earlier versions may have several answers to one question.
+        # Only complete keys identify retries. Rows lacking an owner, session, or question may be unrelated.
+        if not any(index["name"] == "uq_ml_profile_answer" for index in inspector.get_indexes("ml_profile_answer")):
+            if dialect == "mysql":
+                connection.execute(
+                    text("""
+                    DELETE older FROM ml_profile_answer older
+                    JOIN ml_profile_answer newer ON older.user_id = newer.user_id
+                      AND older.session_id = newer.session_id AND older.question_id = newer.question_id
+                      AND older.id < newer.id
+                """)
+                )
+            else:
+                connection.execute(
+                    text("""
+                    DELETE FROM ml_profile_answer
+                    WHERE user_id IS NOT NULL AND session_id IS NOT NULL AND question_id IS NOT NULL
+                      AND id NOT IN (
+                          SELECT MAX(id) FROM ml_profile_answer
+                          WHERE user_id IS NOT NULL AND session_id IS NOT NULL AND question_id IS NOT NULL
+                          GROUP BY user_id, session_id, question_id
+                      )
+                """)
+                )
+            connection.execute(
+                text("CREATE UNIQUE INDEX uq_ml_profile_answer ON ml_profile_answer (user_id, session_id, question_id)")
+            )

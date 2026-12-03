@@ -3,6 +3,7 @@ from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL
 
 
 class Settings(BaseSettings):
@@ -69,10 +70,10 @@ class Settings(BaseSettings):
             if self.postgres_database_url.startswith("postgresql://"):
                 return self.postgres_database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
             return self.postgres_database_url
-        return (
-            f"mysql+pymysql://{self.mysql_user}:{self.mysql_password}"
-            f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}?charset=utf8mb4"
-        )
+        return URL.create(
+            "mysql+pymysql", username=self.mysql_user, password=self.mysql_password,
+            host=self.mysql_host, port=self.mysql_port, database=self.mysql_database, query={"charset": "utf8mb4"},
+        ).render_as_string(hide_password=False)
 
     @property
     def is_sqlite(self) -> bool:
